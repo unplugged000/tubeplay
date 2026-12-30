@@ -17,10 +17,12 @@ start tubeplay on the TV:
 
 <img src="docs/images/pc-app.png" alt="The PC app, with a Start button, the Library and the sound" width="480">
 
-The game in the picture is
-[Tobu Tobu Girl Deluxe](https://tangramgames.itch.io/tobu-tobu-girl-deluxe) by Tangram
-Games, which is free. Its graphics are under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and are shown here scaled down.
+The game in the picture is [Gothicvania](https://github.com/donth77/snes-homebrew) by Tom
+D (under the [MIT license](https://github.com/donth77/snes-homebrew/blob/main/LICENSE)),
+with graphics adapted from
+[GothicVania Cemetery](https://ansimuz.itch.io/gothicvania-cemetery) by
+[ansimuz](https://ansimuz.itch.io/)
+([CC0](https://creativecommons.org/publicdomain/zero/1.0/)), shown here scaled down.
 
 ## What it plays
 
@@ -169,3 +171,10 @@ Parts from elsewhere keep their own terms:
   from MAME's game list (GPL-2.0-or-later).
 - `tubeplay/screens/font.py` uses `font8x8_basic` from
   [font8x8](https://github.com/dhepper/font8x8) by Daniel Hepper, in the public domain.
+- `docs/images/in-game-menu.png` shows a scaled-down frame of
+  [Gothicvania](https://github.com/donth77/snes-homebrew) (Copyright (c) 2026 Tom D,
+  [MIT license](https://github.com/donth77/snes-homebrew/blob/main/LICENSE)), with
+  graphics adapted from
+  [GothicVania Cemetery](https://ansimuz.itch.io/gothicvania-cemetery) by
+  [ansimuz](https://ansimuz.itch.io/)
+  ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)).
