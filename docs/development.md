@@ -50,6 +50,10 @@ or bring data up to date.
 minute: formatter, linter, type checker, C compiler warnings and the tests. It
 needs [uv](https://docs.astral.sh/uv/). `./check --desktop` adds the calls to
 GNOME and the PC app on the simulated desktop, about a minute more.
+`./check --mutate` runs diff-scoped mutation testing (`tools/mutate_check.py`)
+on modified hotspot files listed under `[tool.mutmut].only_mutate` in
+`pyproject.toml` (pass `--all` or file paths to widen the scope); `./check`
+prints a reminder whenever those files change.
 `make` builds the native parts.
 
 Three kinds of test look for what types and linters cannot see:

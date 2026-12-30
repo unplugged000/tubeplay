@@ -55,10 +55,15 @@ def test_a_game_too_fast_for_the_line_rate_slows_down() -> None:
 def test_480_line_games_use_240_lines() -> None:
     assert progressive_lines(480) == 240
     assert progressive_lines(448) == 224
+    assert progressive_lines(300) == 300
+    assert progressive_lines(301) == 151
     assert progressive_lines(256) == 256
     assert progressive_lines(1920) == 240  # Rendered in a higher resolution.
     assert TvLimits(max_lines=288).clamp(GameTiming(60, 480)).lines == 240
     assert TvLimits(max_lines=288).clamp(GameTiming(50, 288)).lines == 288
+    # Odd line counts above 240 round up to even so no line is cropped.
+    assert make_mode(GameTiming(57.0, 255)).lines == 256
+    assert plan_modes([GameTiming(57.0, 255)], TvLimits(max_lines=288))[0].lines == 256
 
 
 def test_limits_apply_and_equal_timings_share_a_mode() -> None:
@@ -75,11 +80,21 @@ def test_too_many_timings_are_merged_to_fit() -> None:
     assert len(modes) == CAPACITY
     for timing in timings:
         assert nearest_mode(modes, timing).refresh == pytest.approx(timing.refresh, abs=0.1)
+    # When the closest pair is at the end of the sorted rates, those exact two are merged.
+    tail = [
+        GameTiming(55.0, 240),
+        GameTiming(58.0, 240),
+        GameTiming(59.9, 240),
+        GameTiming(60.0, 240),
+    ]
+    merged = plan_modes(tail, TvLimits(), capacity=3)
+    assert [round(m.refresh, 2) for m in merged] == [55.0, 58.0, 59.95]
 
 
 def test_nearest_mode_prefers_enough_lines_over_refresh() -> None:
     modes = [make_mode(GameTiming(60, 240)), make_mode(GameTiming(57, 256))]
     assert nearest_mode(modes, GameTiming(60, 256)).lines == 256
+    assert nearest_mode(modes, GameTiming(60, 241)).lines == 256  # Even 1 line short loses.
     assert nearest_mode(modes, GameTiming(57.1, 224)).lines == 256
     assert nearest_mode(modes, GameTiming(60, 480)).lines == 240
 
@@ -203,6 +218,10 @@ def test_50_hz_modes_can_have_a_signal_of_their_own() -> None:
     assert apart[1] == together[1]
     assert [apart[0], apart[2]] == [make_mode(timings[i], signal=slow) for i in (0, 2)]
     assert check_edid(build_edid(apart)) == 3
+    # Exactly SLOW_LINES (288) total lines also counts as 50 Hz and takes slow_signal.
+    boundary = make_mode(GameTiming(54.65, 240), signal=fast, slow_signal=slow)
+    assert boundary.v_total == 288 and boundary.slow
+    assert boundary == make_mode(GameTiming(54.65, 240), signal=slow)
 
 
 def test_a_50_hz_signal_moves_farther_up_and_down() -> None:

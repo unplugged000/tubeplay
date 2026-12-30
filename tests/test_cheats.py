@@ -50,8 +50,14 @@ def test_cheats_that_no_core_can_run_are_left_out() -> None:
         'cheat0_address = "6221"\ncheat0_code = ""\ncheat0_desc = "Rumble"\ncheat0_handler = "1"'
     )
     assert cheats.parse(rumble) == []
-    assert cheats.parse('cheat0_code = "AB12"\ncheat0_handler = "1"') == []
-    assert cheats.parse('cheat0_code = "AB12"\ncheat0_handler = "0"') == [Cheat("Cheat 1", "AB12")]
+    # Skipped entries (handler, missing/empty/bad code) must not hide later valid cheats.
+    mixed = (
+        'cheat0_code = "AB12"\ncheat0_handler = "1"\n'
+        'cheat1_desc = "Desc only"\n'
+        'cheat2_code = "BAD%n"\n'
+        'cheat3_code = "CD34"\ncheat3_handler = "0"\n'
+    )
+    assert cheats.parse(mixed) == [Cheat("Cheat 4", "CD34")]
     # A code goes to a parser inside a core: only the characters that codes have.
     for code in ("AB12\\x00", "AB12%n", "AB,12", 'AB"12', "AB\t12", "AB(12)", "AB/12", "ÀB12"):
         assert cheats.parse(f'cheat0_desc = "x"\ncheat0_code = "{code}"') == [], code
@@ -167,6 +173,15 @@ def test_the_cheats_that_are_on_are_kept_with_the_games_states(tmp_path: Path) -
     cheats.write_on(states, "Game", ["AA+BB", "7E0DBE:63"])
     assert cheats.record(states, "Game").read_text() == "AA+BB\n7E0DBE:63\n"
     assert cheats.read_on(states, "Game") == {"AA+BB", "7E0DBE:63"}
+    # Updating when states_dir already exists overwrites cleanly.
+    cheats.write_on(states, "Game", ["CC"])
+    assert cheats.read_on(states, "Game") == {"CC"}
+    # Non-UTF-8 bytes in cheat files are tolerated rather than crashing.
+    cheats.record(states, "Game").write_bytes(b"AA\n\xffBB\n")
+    assert cheats.read_on(states, "Game") == {"AA", "\ufffdBB"}
+    bad_utf8 = tmp_path / "bad.cht"
+    bad_utf8.write_bytes(b'cheat0_desc = "Caf\xe9"\ncheat0_code = "AA"\n')
+    assert cheats.read(bad_utf8) == [Cheat("Caf\ufffd", "AA")]
     assert cheats.read_on(states, "Other") == set()
     cheats.write_on(states, "Game", [])
     assert list(states.iterdir()) == []
@@ -194,15 +209,17 @@ def test_the_database_is_downloaded_for_the_systems_with_cheats(
     asked: list[tuple[str, int]] = []
     served = database_zip(
         {
+            # Put skipped and directory entries BEFORE valid files so an early `break` would fail.
+            f"{SNES}/": b"",
+            f"{SNES}/fake.cht/": b"",
+            "FBNeo - Arcade Games/1941.cht": GOOD,
+            f"{SNES}/readme.md": b"",
             f"{SNES}/Game (USA).cht": GOOD,
             f"{SNES}/Game (USA) (Game Genie).cht": GOOD,
             f"{MEGA_DRIVE}/Other.cht": GOOD,
             # Systems without cheats in tubeplay.
-            "FBNeo - Arcade Games/1941.cht": GOOD,
             "NEC - PC Engine - TurboGrafx 16/Game.cht": GOOD,
             # Not cheat files, and names that lead elsewhere.
-            f"{SNES}/readme.md": b"",
-            f"{SNES}/": b"",
             f"{SNES}/sub/Deep.cht": GOOD,
             f"{SNES}/../../escaped.cht": GOOD,
             "../escaped.cht": GOOD,
@@ -309,6 +326,21 @@ def test_a_download_that_fails_leaves_the_database_as_it_was(
                 cheats.download(folder)
         assert stored(folder) == before
         assert [path.name for path in (tmp_path / "data").iterdir()] == ["cheats"]
+
+    # If moving the new database into place fails, the previous database is restored.
+    served = database_zip({f"{SNES}/Replacement.cht": GOOD})
+    real_rename = Path.rename
+
+    def fail_swap(self: Path, target: Path) -> Path:
+        if self.name == "cheats.new" and target == folder:
+            raise OSError("rename failed")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail_swap)
+    with pytest.raises(CheatError, match="could not be stored"):
+        cheats.download(folder)
+    assert stored(folder) == before
+    assert [path.name for path in (tmp_path / "data").iterdir()] == ["cheats"]
 
 
 def test_the_command_line_downloads_the_database(

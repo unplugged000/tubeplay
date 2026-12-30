@@ -10,6 +10,13 @@ tubeplay works inside out of them.
   `native/display/tvlease.c`, or when a game stutters: [docs/timing.md](docs/timing.md).
 - Notes for one machine: `AGENTS.local.md`, which git ignores. Read it when it exists.
 
+## Mutation testing
+
+When `./check` reports changed hotspot files (`[tool.mutmut].only_mutate` in
+`pyproject.toml`), run `./check --mutate` before committing. Triage any
+surviving mutants: add behavioral tests for real gaps and ignore equivalent or
+wording-only mutants rather than chasing 100%.
+
 ## Real CRT testing
 
 Test with `./check` and the simulated TV first ([docs/development.md](docs/development.md)).

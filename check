@@ -4,24 +4,39 @@
 #   ./check               format, lint, types, C warnings, C and Python tests
 #   ./check --desktop     the same, then the calls to GNOME and the PC app
 #                         on the simulated desktop
+#   ./check --mutate      diff-scoped mutation testing on changed hotspot files
+#                         (pass --all or file paths to widen the scope)
 #
 # Anything else goes to pytest, for example: ./check -k window
 set -e
 cd "$(dirname "$0")"
 desktop=
+mutate=
 if [ "$1" = --desktop ]; then
     desktop=yes
+    shift
+elif [ "$1" = --mutate ]; then
+    mutate=yes
     shift
 fi
 # PyGObject comes from Ubuntu, so the environment must see the system's packages.
 if ! grep -qs 'include-system-site-packages = true' .venv/pyvenv.cfg; then
     uv venv --quiet --clear --system-site-packages
 fi
+if [ -n "$mutate" ]; then
+    exec uv run --group mutate --quiet python3 tools/mutate_check.py "$@"
+fi
 uv run --quiet ruff format --check .
 uv run --quiet ruff check .
 uv run --quiet mypy
 make -s check
 uv run --quiet pytest -q "$@"
+changed=$(uv run --quiet python3 tools/mutate_check.py --list-changed 2>/dev/null || true)
+if [ -n "$changed" ]; then
+    printf '\nHotspot files changed:\n'
+    printf '%s\n' "$changed" | sed 's/^/  /'
+    printf 'Run `./check --mutate` to check for surviving mutants before committing.\n'
+fi
 [ -n "$desktop" ] || exit 0
 
 out=$PWD/build/desktop-check

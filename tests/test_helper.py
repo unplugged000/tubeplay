@@ -1,4 +1,7 @@
+import io
 import json
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -61,9 +64,12 @@ def test_load_then_unload(root: Path, connects: list[str]) -> None:
     assert connects == ["off", "detect"]
     assert setting(root) == "HDMI-A-1:edid/tubeplay.bin"
     assert firmware(root).read_bytes() == EDID
+    # Loading again succeeds when the firmware directory already exists.
+    assert helper.load(helper.Output(root), EDID) == {"modes": 1}
     helper.run(["unload"], root)
     assert status(root) == "off"
-    assert setting(root) == ""
+    # The kernel expects a NUL byte to clear edid_firmware; an empty write is rejected.
+    assert (root / "sys/module/drm/parameters/edid_firmware").read_text() == "\0"
     assert not firmware(root).exists()
 
 
@@ -140,3 +146,75 @@ def test_removing_edid_preserves_other_outputs_override(root: Path) -> None:
     )
     helper.run(["unload"], root)
     assert setting(root) == "DP-1:edid/other.bin"
+
+
+def test_run_dispatches_load_status_and_rejects_unknown(
+    root: Path, connects: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeStdin:
+        def __init__(self, data: bytes) -> None:
+            self.buffer = io.BytesIO(data)
+
+    monkeypatch.setattr(sys, "stdin", FakeStdin(EDID))
+    assert helper.run(["load"], root) == {"modes": 1}
+    assert connects[-1] == "detect"
+    assert helper.run(["status"], root) == {
+        "pci": PCI,
+        "connector": "HDMI-A-1",
+        "guard": True,
+        "state": "connected",
+    }
+    # Reading MAX_EDID + 1 bytes rejects an oversized EDID even if its prefix is valid.
+    monkeypatch.setattr(sys, "stdin", FakeStdin(EDID + b"\0" * helper.MAX_EDID))
+    with pytest.raises(helper.HelperError, match="wrong size"):
+        helper.run(["load"], root)
+    with pytest.raises(helper.HelperError, match="unknown command"):
+        helper.run(["unknown"], root)
+
+
+def test_reconfiguring_different_port_releases_the_old_port(root: Path) -> None:
+    other = root / f"sys/bus/pci/devices/{PCI}/drm/card1/card1-DP-1"
+    other.mkdir(parents=True)
+    (other / "status").write_text("connected")
+    helper.run(["configure", PCI, "DP-1", "on"], root)
+    assert status(root) == "detect"  # Old port released from the TV guard.
+    assert (other / "status").read_text() == "off"
+
+
+def test_load_and_boot_retry_until_the_driver_is_ready(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    checks = 0
+    real_state = helper.Output.state
+
+    def delayed_connect(_self: helper.Output) -> str:
+        nonlocal checks
+        checks += 1
+        return "connected" if checks >= 2 else "disconnected"
+
+    monkeypatch.setattr(helper.Output, "state", delayed_connect)
+    assert helper.load(helper.Output(root), EDID) == {"modes": 1}
+    assert checks == 2
+    monkeypatch.setattr(helper.Output, "state", real_state)
+
+    attempts = 0
+    real_switch = helper.Output.switch
+
+    def flaky_switch(self: helper.Output, value: str) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("driver still loading")
+        real_switch(self, value)
+
+    monkeypatch.setattr(helper.Output, "switch", flaky_switch)
+    (connector(root) / "status").write_text("connected")
+    helper.run(["boot"], root)
+    assert attempts == 2
+    assert status(root) == "off"
+
+    # Missing kernel edid_firmware parameter is refused cleanly.
+    (root / "sys/module/drm/parameters/edid_firmware").unlink()
+    with pytest.raises(helper.HelperError, match="no way to override"):
+        helper.Output(root).write_edid(EDID)

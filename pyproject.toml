@@ -9,6 +9,7 @@ dependencies = []
 
 [dependency-groups]
 dev = ["mypy", "pygobject-stubs", "pytest", "ruff"]
+mutate = ["mutmut"]
 
 [tool.uv]
 package = false
@@ -40,3 +41,34 @@ files = ["tubeplay", "tools", "tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.mutmut]
+source_paths = ["tubeplay"]
+only_mutate = [
+    # Tier 1: CRT hardware safety, EDID/timing math, and untrusted cheat parsers.
+    "tubeplay/crt/helper.py",
+    "tubeplay/crt/edid.py",
+    "tubeplay/base/timing.py",
+    "tubeplay/games/cheats.py",
+    # Tier 2: pure logic, parsers, precedence rules, and menu state machines.
+    "tubeplay/crt/picture.py",
+    "tubeplay/games/core_options.py",
+    "tubeplay/games/library.py",
+    "tubeplay/play/failures.py",
+    "tubeplay/screens/browser.py",
+    "tubeplay/screens/ingame.py",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/test_helper.py",
+    "tests/test_edid.py",
+    "tests/test_timing.py",
+    "tests/test_cheats.py",
+    "tests/test_filters.py",
+    "tests/test_core_options.py",
+    "tests/test_library.py",
+    "tests/test_failures.py",
+    "tests/test_browser.py",
+    "tests/test_ingame.py",
+]
+disable_mutation_types = ["string.lower", "string.upper", "string.wrap"]
+also_copy = ["build"]

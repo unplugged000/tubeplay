@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 /build/
+/mutants/
 /.claude/worktrees/
 # Notes for one machine or one person. See AGENTS.md.
 /AGENTS.local.md
