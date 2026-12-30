@@ -270,18 +270,25 @@ def test_a_filter_chosen_on_the_tv_shows_in_the_window(player: Player) -> None:
     assert player.heard() == []  # Nothing to reload: the session knows.
 
 
-def test_a_handheld_scaler_chosen_on_the_tv_shows_in_the_window(player: Player) -> None:
+def test_a_handheld_scaler_chosen_on_the_tv_shows_in_the_window(
+    player: Player, monkeypatch: pytest.MonkeyPatch
+) -> None:
     window = player.window
+    pending: list[Callable[[bool | Exception], None]] = []
+    monkeypatch.setattr(setup, "in_background", lambda _work, done: pending.append(done))
+    window._update(replace(window.settings, gba_picture=settings.Handheld.FULL))
+    choose(window, "nintendo_gba")
+    assert len(pending) == 1  # Background cable-filter check queued while still on Box.
     player.lines.append({"settings": {"handheld_scaler": "fsr"}})
     window._start_or_stop()
     player.until(lambda: window.settings.handheld_scaler is settings.Scaler.FSR)
     assert window.scaler_row.get_selected() == list(settings.Scaler).index(settings.Scaler.FSR)
     assert window.scaler_row.get_subtitle() == settings.SCALER_CHOICES[settings.Scaler.FSR][1]
     assert player.heard() == []  # Nothing to reload: the session knows.
-    # Selecting GBA with Full screen + FSR disables the analog filter row.
-    window._update(replace(window.settings, gba_picture=settings.Handheld.FULL))
-    gba_index = [s.folder for s in SYSTEMS].index("nintendo_gba")
-    window.filter_system.set_selected(gba_index)
+    assert not window.filter_row.get_sensitive()
+    assert window.filter_row.get_subtitle() == "Not available with Edge-adaptive (FSR)"
+    # A stale cable-filter callback from before FSR must not re-enable the filter row.
+    pending[0](False)
     assert not window.filter_row.get_sensitive()
     assert window.filter_row.get_subtitle() == "Not available with Edge-adaptive (FSR)"
 

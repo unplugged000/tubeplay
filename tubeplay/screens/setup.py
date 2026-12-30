@@ -40,7 +40,7 @@ from tubeplay.games.library import Library  # noqa: E402
 from tubeplay.games.originals import Found  # noqa: E402
 from tubeplay.games.portmaster import FilesState, PortEntry  # noqa: E402
 from tubeplay.games.recomps import Recomp  # noqa: E402
-from tubeplay.games.systems import PORTS, RECOMPS, SYSTEMS  # noqa: E402
+from tubeplay.games.systems import PORTS, RECOMPS, SYSTEMS, System  # noqa: E402
 from tubeplay.input.controllers import (  # noqa: E402
     CHANGEABLE,
     ROLE_NAMES,
@@ -1357,21 +1357,28 @@ class Window(Adw.ApplicationWindow):
         self._update(replace(self.settings, handheld_scaler=chosen))
         self._check_core_filter()
 
+    def _fsr_blocks_filter(self, system: System) -> bool:
+        return self.settings.handheld_scaler is Scaler.FSR and not handheld_unscaled_reason(
+            self.settings, system, self.settings.area.height
+        )
+
     def _check_core_filter(self) -> None:
         """Find out whether the filter can have an effect, and say so."""
         system = SYSTEMS[self.filter_system.get_selected()]
         if system.native_width:
             self._allow_filter("Not available at higher resolutions")
-        elif self.settings.handheld_scaler is Scaler.FSR and not handheld_unscaled_reason(
-            self.settings, system, self.settings.area.height
-        ):
+        elif self._fsr_blocks_filter(system):
             self._allow_filter("Not available with Edge-adaptive (FSR)")
         elif self.core_filter is not None and self.core_filter[0] == system.folder:
             self._allow_filter(CORE_FILTER_ON if self.core_filter[1] else "")
         else:
 
             def done(on: bool | Exception) -> None:
-                if SYSTEMS[self.filter_system.get_selected()] is system:
+                if (
+                    SYSTEMS[self.filter_system.get_selected()] is system
+                    and not self._fsr_blocks_filter(system)
+                    and (self.core_filter is None or self.core_filter[0] != system.folder)
+                ):
                     self._allow_filter(CORE_FILTER_ON if on is True else "")
 
             in_background(lambda: saved_cable_filter_on(system), done)
