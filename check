@@ -1,0 +1,31 @@
+#!/bin/sh
+# Everything that needs no TV. Run it before every commit.
+#
+#   ./check               format, lint, types, C warnings, C and Python tests
+#   ./check --desktop     the same, then the calls to GNOME and the PC app
+#                         on the simulated desktop
+#
+# Anything else goes to pytest, for example: ./check -k window
+set -e
+cd "$(dirname "$0")"
+desktop=
+if [ "$1" = --desktop ]; then
+    desktop=yes
+    shift
+fi
+# PyGObject comes from Ubuntu, so the environment must see the system's packages.
+if ! grep -qs 'include-system-site-packages = true' .venv/pyvenv.cfg; then
+    uv venv --quiet --clear --system-site-packages
+fi
+uv run --quiet ruff format --check .
+uv run --quiet ruff check .
+uv run --quiet mypy
+make -s check
+uv run --quiet pytest -q "$@"
+[ -n "$desktop" ] || exit 0
+
+out=$PWD/build/desktop-check
+mkdir -p "$out/library/roms"
+export XDG_CONFIG_HOME="$out/config" XDG_DATA_HOME="$out/data" XDG_STATE_HOME="$out/state"
+python3 tools/simtv.py -- python3 tools/display_check.py
+python3 tools/simtv.py -- python3 tools/setup_check.py "$out/library" "$out"

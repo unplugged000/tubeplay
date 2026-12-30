@@ -1,0 +1,42 @@
+[project]
+name = "tubeplay"
+version = "0.1.0"
+description = "Play classic games from a PC on a CRT TV"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+dependencies = []
+
+[dependency-groups]
+dev = ["mypy", "pygobject-stubs", "pytest", "ruff"]
+
+[tool.uv]
+package = false
+python-preference = "only-system"
+# PyGObject comes from Ubuntu's system packages, never from PyPI.
+override-dependencies = ["pygobject ; sys_platform == 'never'"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["ANN", "ARG", "B", "C4", "E", "F", "I", "N", "PTH", "RET", "RUF", "S", "SIM", "TID", "UP", "W"]
+# S603, S607: tubeplay's job is to run fixed programs with argument lists.
+# ANN401: values from ctypes and GObject have no static type.
+ignore = ["ANN401", "S603", "S607"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"  # tests/test_layers.py reads the absolute ones.
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+files = ["tubeplay", "tools", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
