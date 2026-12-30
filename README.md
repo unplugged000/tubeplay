@@ -178,6 +178,9 @@ Parts from elsewhere keep their own terms:
 
 - `native/libretro/libretro.h` is the libretro API header, under the MIT license in its
   first lines.
+- `tubeplay/data/fsr_easu.slang` and `tubeplay/data/fsr_rcas.slang` are adapted from AMD
+  FidelityFX Super Resolution 1.0, and `cas_vertical` in `tubeplay/data/crt.slang` is
+  adapted from AMD FidelityFX CAS, under the MIT license notices in those files.
 - `tubeplay/data/arcade.tsv.gz` holds names, refresh rates, line counts and orientations
   from MAME's game list (GPL-2.0-or-later).
 - `tubeplay/screens/font.py` uses `font8x8_basic` from

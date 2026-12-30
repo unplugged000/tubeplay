@@ -26,7 +26,15 @@ from pathlib import Path
 from typing import Any
 
 from tubeplay.base import paths, sdl
-from tubeplay.base.settings import CORE_FILTER_ON, FILTER_CHOICES, RUMBLE, Filter, Scheme
+from tubeplay.base.settings import (
+    CORE_FILTER_ON,
+    FILTER_CHOICES,
+    RUMBLE,
+    SCALER_CHOICES,
+    Filter,
+    Scaler,
+    Scheme,
+)
 from tubeplay.crt.picture import place_area
 from tubeplay.games import core_options, states
 from tubeplay.games.library import Game
@@ -1183,6 +1191,8 @@ class TvApp:
         game has the TV.
         """
         rows = [self._filter_setting(game)]
+        if game.system.screen is not None:
+            rows.append(self._scaler_setting(game))
         if sound := self._values():
             back = "Back on at the next Start."
             rows += [
@@ -1203,12 +1213,36 @@ class TvApp:
             why = "Not available for vertical games."
         elif self.session.cable_filter_on():
             why = CORE_FILTER_ON
+        elif (
+            game.system.screen is not None
+            and self.session.settings.handheld_scaler is Scaler.FSR
+            and not self.session.handheld_unscaled_reason(game)
+        ):
+            why = "Not available with Edge-adaptive (FSR)."
         else:
             return MenuSetting("filter", "Filter", name, f"{about}All {game.system.name} games.")
         return MenuSetting("filter", "Filter", "-", why, fixed=True)
 
     def _filter(self, game: Game) -> Filter:
         return self.session.settings.filters.get(game.system.folder, Filter.OFF)
+
+    def _scaler_setting(self, game: Game) -> MenuSetting:
+        if reason := self.session.handheld_unscaled_reason(game):
+            return MenuSetting("scaler", "Scaling", "-", reason, fixed=True)
+        chosen = self.session.settings.handheld_scaler
+        name, effect = SCALER_CHOICES[chosen]
+        return MenuSetting("scaler", "Scaling", name, f"{effect}. All handhelds.")
+
+    def _choose_scaler(self, step: int) -> str | None:
+        self._keep_volume(now=True)
+        every = list(SCALER_CHOICES)
+        at = every.index(self.session.settings.handheld_scaler) + (step or 1)
+        chosen = every[at % len(every)]
+        self.session.choose_scaler(chosen)
+        problem = self.session.keep()
+        if problem is None:
+            report_settings({"handheld_scaler": chosen})
+        return problem
 
     def _change_menu_setting(self, game: Game, menu: InGameMenu, command: MenuCommand) -> None:
         """Change one of tubeplay's settings, as the player asked in the in-game menu."""
@@ -1219,6 +1253,8 @@ class TvApp:
                 at = every.index(self._filter(game)) + (command.step or 1)
                 chosen = FilterChoice(game.system, every[at % len(every)])
                 problem = self._choose_filter(chosen)
+            case "scaler":
+                problem = self._choose_scaler(command.step)
             case "rumble":
                 problem = self._choose_rumble(command.step)
             case "volume":

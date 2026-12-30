@@ -11,10 +11,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from tubeplay.base import paths
-from tubeplay.base.settings import Filter
+from tubeplay.base.settings import Filter, Scaler
 from tubeplay.base.timing import CrtMode, GameTiming
 from tubeplay.crt.connectors import vulkan_driver_select
-from tubeplay.crt.picture import Area, Picture, picture_dots, shader_parameters
+from tubeplay.crt.picture import Area, Picture, fsr_size, picture_dots, shader_parameters
 from tubeplay.games import core_options
 from tubeplay.games.option_lists import Option
 from tubeplay.play import failures
@@ -303,6 +303,8 @@ def write_preset(launch: Launch, folder: Path) -> Path:
     """Write the shader preset, which filters, places and scales the picture."""
     parameters = shader_parameters(launch.area, launch.picture)
     passes = [{"shader": str(paths.DATA_FILES / "crt.slang"), "scale_type": "viewport"}]
+    if launch.picture.scaler is Scaler.SHARP:
+        parameters["TP_SCALE"] = "1"
     if launch.picture.filter is not Filter.OFF:
         parameters["TP_FILTER"] = str(list(Filter).index(launch.picture.filter))
         analog = {
@@ -315,6 +317,27 @@ def write_preset(launch: Launch, folder: Path) -> Path:
             "float_framebuffer": "true",
         }
         passes.insert(0, analog)
+    if launch.picture.scaler is Scaler.FSR:
+        if launch.picture.lines < 1:
+            raise ValueError("FSR scaling requires a target line count")
+        if launch.picture.filter is not Filter.OFF:
+            raise ValueError("FSR scaling cannot be combined with an analog filter")
+        fsr_w, fsr_h = fsr_size(launch.area, launch.picture)
+        passes = [
+            {
+                "shader": str(paths.DATA_FILES / "fsr_easu.slang"),
+                "scale_type_x": "absolute",
+                "scale_x": str(fsr_w),
+                "scale_type_y": "absolute",
+                "scale_y": str(fsr_h),
+            },
+            {
+                "shader": str(paths.DATA_FILES / "fsr_rcas.slang"),
+                "scale_type": "source",
+                "scale": "1.0",
+            },
+            *passes,
+        ]
     preset = {
         "shaders": str(len(passes)),
         **{f"filter_linear{at}": "false" for at in range(len(passes))},

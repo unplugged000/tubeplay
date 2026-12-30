@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from tubeplay.base import paths, settings
-from tubeplay.base.settings import Audio, Filter, Handheld, Settings
+from tubeplay.base.settings import Audio, Filter, Handheld, Scaler, Settings
 from tubeplay.base.timing import (
     CrtMode,
     GameTiming,
@@ -305,6 +305,30 @@ class SimulatedOutput:
         return 1
 
 
+def _handheld_mode(chosen: Settings, system: System) -> Handheld:
+    return chosen.gba_picture if system.folder == "nintendo_gba" else chosen.gb_picture
+
+
+def handheld_unscaled_reason(
+    chosen: Settings,
+    system: System,
+    area_lines: int,
+    choices: Mapping[str, str] | None = None,
+) -> str:
+    """Return why a handheld is not upscaled vertically, or empty if it is."""
+    screen = system.screen
+    if screen is None:
+        return "Not a handheld."
+    if core_options.fills_tv(system, choices or {}):
+        return "Not available while filling the TV."
+    mode = _handheld_mode(chosen, system)
+    if mode is Handheld.ORIGINAL:
+        return "Applies when shown full screen."
+    if handheld_picture(mode, *screen, area_lines).lines <= screen[1]:
+        return "Picture height matches the handheld."
+    return ""
+
+
 def picture_for(
     chosen: Settings, game: Game, area_lines: int, choices: Mapping[str, str] | None = None
 ) -> Picture:
@@ -321,9 +345,15 @@ def picture_for(
         analog = Filter.OFF
     if screen is None or core_options.fills_tv(system, choices or {}):
         return Picture(sharp=chosen.sharp, native_width=system.native_width, filter=analog)
-    mode = chosen.gba_picture if system.folder == "nintendo_gba" else chosen.gb_picture
+    mode = _handheld_mode(chosen, system)
     picture = handheld_picture(mode, *screen, area_lines)
-    return replace(picture, sharp=chosen.sharp, filter=analog)
+    unscaled = handheld_unscaled_reason(chosen, system, area_lines, choices)
+    scaler = Scaler.BOX if unscaled else chosen.handheld_scaler
+    if scaler is Scaler.FSR:
+        # FSR resamples game pixels directly to TV height, so there are no raw
+        # game pixels left for an analog filter (ADR 0006).
+        analog = Filter.OFF
+    return replace(picture, sharp=chosen.sharp, filter=analog, scaler=scaler)
 
 
 class Session:
@@ -396,6 +426,21 @@ class Session:
         kept = {folder: one for folder, one in filters.items() if one is not Filter.OFF}
         self.choose(filters=kept)
         self.adjust_at = time.monotonic()
+
+    def choose_scaler(self, chosen: Scaler) -> None:
+        """Choose how full-screen handheld pictures scale. A game that runs shows it at once."""
+        self.choose(handheld_scaler=chosen)
+        self.adjust_at = time.monotonic()
+
+    def handheld_unscaled_reason(self, game: Game) -> str:
+        """Return why a running handheld game is not upscaled vertically, or empty if it is."""
+        if game.vertical:
+            return "Not available for vertical games."
+        if self.game is None:
+            return "No game is running."
+        mode = self.game.launch.mode
+        area = place_area(self.settings.area, mode.width, mode.lines)
+        return handheld_unscaled_reason(self.settings, game.system, area.height, self.choices)
 
     def switch_emulator(self, system: System) -> None:
         """Give a system its other emulator. `keep` saves it."""
@@ -723,11 +768,7 @@ class Session:
         screen = game.system.screen
         if screen is None or core_options.fills_tv(game.system, self.choices):
             return 4 / 3
-        mode = (
-            self.settings.gba_picture
-            if game.system.folder == "nintendo_gba"
-            else self.settings.gb_picture
-        )
+        mode = _handheld_mode(self.settings, game.system)
         return 4 / 3 if mode is Handheld.STRETCHED else screen[0] / screen[1]
 
     def _open_overlay(self, area: Area, picture: Picture) -> Path | None:

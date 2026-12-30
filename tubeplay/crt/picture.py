@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from tubeplay.base.settings import Filter, Handheld, PictureArea
+from tubeplay.base.settings import Filter, Handheld, PictureArea, Scaler
 
 TV_ASPECT = 4 / 3
 # A game line is one TV line, and 240 of them fill the height of a 4:3 screen.
@@ -32,6 +32,7 @@ class Picture:
     # The width a core delivers at 1x, if it can render in a higher resolution.
     native_width: int = 0
     filter: Filter = Filter.OFF
+    scaler: Scaler = Scaler.BOX
 
 
 def place_area(area: PictureArea, width: int, lines: int) -> Area:
@@ -60,6 +61,13 @@ def handheld_picture(mode: Handheld, dots: int, rows: int, area_lines: int) -> P
 def picture_dots(area: Area, picture: Picture) -> int:
     """Return how many dots of a TV line the picture covers, as crt.slang does."""
     return int(area.width * round(picture.width_share, 4) + 0.5)
+
+
+def fsr_size(area: Area, picture: Picture) -> tuple[int, int]:
+    """Return the square-pixel width and height for FSR before crt.slang places it."""
+    lines = min(picture.lines, area.height)
+    dots = max(1, round(area.height * TV_ASPECT * round(picture.width_share, 4)))
+    return dots, lines
 
 
 def shader_parameters(area: Area, picture: Picture) -> dict[str, str]:

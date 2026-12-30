@@ -12,7 +12,7 @@ import pytest
 
 from tests.test_core_options import Frontend
 from tubeplay.base import paths, settings
-from tubeplay.base.settings import Filter, Handheld, PictureArea, Settings
+from tubeplay.base.settings import Filter, Handheld, PictureArea, Scaler, Settings
 from tubeplay.base.timing import GameTiming, make_mode
 from tubeplay.crt.picture import Area, Picture, picture_dots, place_area
 from tubeplay.games import core_options
@@ -95,6 +95,39 @@ def test_the_preset_gets_a_second_pass_only_for_a_filter(tmp_path: Path) -> None
     assert 'scale_x0 = "1728"' in text
     assert 'TP_FILTER = "4"' in text
     assert picture_dots(Area(0, 0, 2560, 240), Picture(1 / 3)) == 853
+
+
+def test_the_preset_chains_handheld_scalers(tmp_path: Path) -> None:
+    mode = make_mode(GameTiming(60, 240))
+    area = place_area(PictureArea(), 2560, 240)
+    launch = Launch(Path("x.so"), None, mode, area, Picture(), 1, tmp_path, tmp_path, tmp_path)
+    sharp = Picture(width_share=1.0, lines=213, scaler=Scaler.SHARP)
+    sharp_text = write_preset(replace(launch, picture=sharp), tmp_path).read_text()
+    assert 'shaders = "1"' in sharp_text
+    assert 'TP_SCALE = "1"' in sharp_text
+    assert "fsr_easu.slang" not in sharp_text
+
+    fsr = Picture(width_share=1.0, lines=213, scaler=Scaler.FSR)
+    fsr_text = write_preset(replace(launch, picture=fsr), tmp_path).read_text()
+    assert 'shaders = "3"' in fsr_text
+    assert re.search(r'shader0 = ".*fsr_easu.slang"', fsr_text)
+    assert 'scale_x0 = "320"' in fsr_text and 'scale_y0 = "213"' in fsr_text
+    assert re.search(r'shader1 = ".*fsr_rcas.slang"', fsr_text)
+    assert re.search(r'shader2 = ".*crt.slang"', fsr_text)
+    assert "TP_SCALE" not in fsr_text
+
+    both = Picture(width_share=1.0, lines=213, filter=Filter.SNES_COMPOSITE, scaler=Scaler.SHARP)
+    both_text = write_preset(replace(launch, picture=both), tmp_path).read_text()
+    assert 'shaders = "2"' in both_text
+    assert re.search(r'shader0 = ".*filter.slang"', both_text)
+    assert re.search(r'shader1 = ".*crt.slang"', both_text)
+    assert 'TP_SCALE = "1"' in both_text
+
+    with pytest.raises(ValueError, match="target line count"):
+        write_preset(replace(launch, picture=Picture(scaler=Scaler.FSR)), tmp_path)
+    with pytest.raises(ValueError, match="analog filter"):
+        bad = Picture(lines=213, filter=Filter.SNES_COMPOSITE, scaler=Scaler.FSR)
+        write_preset(replace(launch, picture=bad), tmp_path)
 
 
 def test_the_core_tells_which_cable_filter_it_got(

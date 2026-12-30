@@ -11,10 +11,17 @@ from typing import ClassVar
 import pytest
 
 from tubeplay.base import paths, settings
-from tubeplay.base.settings import Filter, Handheld, PictureArea, Settings
+from tubeplay.base.settings import Filter, Handheld, PictureArea, Scaler, Settings
 from tubeplay.base.timing import CrtMode, GameTiming, TvLimits, TvSignal, make_mode
 from tubeplay.crt import audio
-from tubeplay.crt.picture import Area, Picture, handheld_picture, place_area, shader_parameters
+from tubeplay.crt.picture import (
+    Area,
+    Picture,
+    fsr_size,
+    handheld_picture,
+    place_area,
+    shader_parameters,
+)
 from tubeplay.games import cheats, core_options, states
 from tubeplay.games.cores import CoreError
 from tubeplay.games.library import Library
@@ -91,15 +98,29 @@ def test_settings_survive_damage(tmp_path: Path) -> None:
         width=3840,
         area=PictureArea(5, -3, 95, 230),
         gba_picture=Handheld.FULL,
+        handheld_scaler=Scaler.FSR,
         pc_sink="speakers",
     )
     settings.save(chosen, path)
     assert settings.load(path) == chosen
     path.write_text(
-        json.dumps({"width": "x", "area": {"width": 1000}, "limits": 3, "gba_picture": "?"})
+        json.dumps(
+            {
+                "width": "x",
+                "area": {"width": 1000},
+                "limits": 3,
+                "gba_picture": "?",
+                "handheld_scaler": "?",
+            }
+        )
     )
     loaded = settings.load(path)
-    assert (loaded.width, loaded.area.width, loaded.gba_picture) == (2560, 100, Handheld.ORIGINAL)
+    assert (loaded.width, loaded.area.width, loaded.gba_picture, loaded.handheld_scaler) == (
+        2560,
+        100,
+        Handheld.ORIGINAL,
+        Scaler.BOX,
+    )
     path.write_text('{"volume": NaN, "area": {"height": Infinity}}')
     assert (settings.load(path).volume, settings.load(path).area.height) == (100, 288)
     path.write_text("{")
@@ -531,6 +552,42 @@ def test_a_filter_chosen_on_the_tv_reaches_the_running_game(
     assert current.settings.filters == {}
 
 
+def test_a_handheld_scaler_chosen_on_the_tv_reaches_the_running_game(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    placed: list[Picture] = []
+    monkeypatch.setattr(session, "RetroArch", FakeGame)
+    monkeypatch.setattr(FakeGame, "place", lambda _self, _area, shown: placed.append(shown))
+    gba_dir = home / "library/roms/nintendo_gba"
+    gba_dir.mkdir(parents=True, exist_ok=True)
+    (gba_dir / "Advance.gba").write_bytes(b"gba")
+    settings.save(
+        Settings(
+            library=str(home / "library"),
+            gba_picture=Handheld.FULL,
+            filters={"nintendo_gba": Filter.SNES_COMPOSITE},
+        )
+    )
+    current = Session(FakeOutput())
+    current.start()
+    gba = current.library.games(BY_FOLDER["nintendo_gba"])[0]
+    current.launch(gba, [], lambda: False, lambda _: None)
+    assert current.handheld_unscaled_reason(gba) == ""
+    current.choose_scaler(Scaler.SHARP)
+    current.adjust()
+    current.choose_scaler(Scaler.FSR)
+    current.adjust()
+    assert [p.scaler for p in placed] == [Scaler.SHARP, Scaler.FSR]
+    assert [p.filter for p in placed] == [Filter.SNES_COMPOSITE, Filter.OFF]
+    assert settings.load().handheld_scaler is Scaler.BOX  # Only `keep` saves it.
+    assert current.keep() is None
+    assert settings.load().handheld_scaler is Scaler.FSR
+    current.choose(gba_picture=Handheld.ORIGINAL)
+    assert current.handheld_unscaled_reason(gba) == "Applies when shown full screen."
+    current.choose(gba_picture=Handheld.FULL, area=PictureArea(height=180))
+    assert current.handheld_unscaled_reason(gba) == "Picture height matches the handheld."
+
+
 def test_a_game_gets_its_sound_when_the_tvs_output_is_back(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -684,6 +741,40 @@ def test_the_sharp_way_reaches_every_kind_of_game(home: Path) -> None:
     handheld = replace(game, system=BY_FOLDER["nintendo_gba"])
     chosen = Settings(gba_picture=Handheld.STRETCHED)
     assert session.picture_for(chosen, handheld, 230) == Picture(1.0, 230, sharp=True)
+
+
+def test_handheld_scalers_only_apply_when_upscaling(home: Path) -> None:
+    game = Library(home / "library").games(BY_FOLDER["nintendo_nes"])[0]
+    gba = replace(game, system=BY_FOLDER["nintendo_gba"])
+    gb = replace(game, system=BY_FOLDER["nintendo_gb"])
+    area = place_area(PictureArea(), 2560, 240)
+    assert fsr_size(area, handheld_picture(Handheld.FULL, 240, 160, 240)) == (320, 213)
+    assert fsr_size(area, handheld_picture(Handheld.STRETCHED, 240, 160, 240)) == (320, 240)
+    assert fsr_size(area, handheld_picture(Handheld.FULL, 160, 144, 240)) == (267, 240)
+    # Original size, 1:1 180-line full screen, and Super Game Boy borders stay Box.
+    assert session.picture_for(Settings(handheld_scaler=Scaler.FSR), gba, 240).scaler is Scaler.BOX
+    full_fsr = Settings(
+        gba_picture=Handheld.FULL,
+        handheld_scaler=Scaler.FSR,
+        filters={"nintendo_gba": Filter.SNES_COMPOSITE},
+    )
+    assert session.picture_for(full_fsr, gba, 180).scaler is Scaler.BOX
+    assert session.picture_for(full_fsr, gba, 180).filter is Filter.SNES_COMPOSITE
+    fsr_pic = session.picture_for(full_fsr, gba, 240)
+    assert fsr_pic.scaler is Scaler.FSR and fsr_pic.filter is Filter.OFF
+    full_gb = Settings(
+        gb_picture=Handheld.FULL,
+        handheld_scaler=Scaler.SHARP,
+        filters={"nintendo_gb": Filter.SNES_COMPOSITE},
+    )
+    sharp_pic = session.picture_for(full_gb, gb, 240)
+    assert sharp_pic.scaler is Scaler.SHARP and sharp_pic.filter is Filter.SNES_COMPOSITE
+    sgb = {"mgba_gb_model": "Super Game Boy", "mgba_sgb_borders": "ON"}
+    assert session.picture_for(full_gb, gb, 240, sgb).scaler is Scaler.BOX
+    assert (
+        session.handheld_unscaled_reason(full_gb, gb.system, 240, sgb)
+        == "Not available while filling the TV."
+    )
 
 
 def test_a_vertical_arcade_game_stands_upright(home: Path) -> None:

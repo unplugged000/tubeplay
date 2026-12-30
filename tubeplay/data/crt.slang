@@ -15,6 +15,10 @@
 // With TP_SHARP, a picture with fewer lines than the game keeps most game lines
 // exact. Here and there one TV line shows two whole game lines, averaged.
 //
+// With TP_SCALE = 1, a picture with more lines than the game (a handheld shown
+// full screen) uses 4-tap vertical Lanczos-2 with anti-ringing clamping and 1D
+// vertical contrast adaptive sharpening instead of box averaging.
+//
 // A vertical arcade game arrives lying on its side. RetroArch stands it upright
 // after this pass: it turns what this pass draws by a quarter, a half or three
 // quarters, anticlockwise, and gives this pass a screen that lies on its side
@@ -34,6 +38,7 @@ layout(push_constant) uniform Push
    float TP_LINES;
    float TP_SHARP;
    float TP_NATIVE_W;
+   float TP_SCALE;
 } params;
 
 #pragma parameter TP_AREA_X "Picture area left (dots)" 0.0 -4096.0 4096.0 1.0
@@ -44,6 +49,7 @@ layout(push_constant) uniform Push
 #pragma parameter TP_LINES "Picture height (lines, 0 = the game's)" 0.0 0.0 288.0 1.0
 #pragma parameter TP_SHARP "Merge whole lines when there are too many" 0.0 0.0 1.0 1.0
 #pragma parameter TP_NATIVE_W "Core's width at 1x (0 = it has no other)" 0.0 0.0 1024.0 1.0
+#pragma parameter TP_SCALE "Sharp vertical upscaling (0=Box, 1=Lanczos+CAS)" 0.0 0.0 1.0 1.0
 
 layout(std140, set = 0, binding = 0) uniform UBO
 {
@@ -80,6 +86,24 @@ vec3 to_signal(vec3 c) { return pow(c, vec3(1.0 / 2.2)); }
 
 // Rounding errors stay below this part of a pixel, also in a source 5120 wide.
 const float NEAR = 0.002;
+const float PI = 3.14159265359;
+
+// Exact horizontal coverage on one source row, in linear light.
+vec3 row_linear(float left, float right, float row)
+{
+   float first = floor(left + NEAR);
+   if (right < first + 1.0 + NEAR)
+      return to_linear(game_pixel(first, row));
+   vec3 sum = vec3(0.0);
+   float weights = 0.0;
+   for (float column = first; column < right - NEAR; column += 1.0)
+   {
+      float weight = min(right, column + 1.0) - max(left, column);
+      sum += weight * to_linear(game_pixel(column, row));
+      weights += weight;
+   }
+   return sum / max(weights, 1e-6);
+}
 
 // The average of a box of the source, in pixels, weighted by coverage.
 vec3 covered(float left, float right, float top, float bottom)
@@ -92,14 +116,71 @@ vec3 covered(float left, float right, float top, float bottom)
    for (float row = first.y; row < bottom - NEAR; row += 1.0)
    {
       float height = min(bottom, row + 1.0) - max(top, row);
-      for (float column = first.x; column < right - NEAR; column += 1.0)
-      {
-         float weight = height * (min(right, column + 1.0) - max(left, column));
-         sum += weight * to_linear(game_pixel(column, row));
-         weights += weight;
-      }
+      sum += height * row_linear(left, right, row);
+      weights += height;
    }
-   return to_signal(sum / weights);
+   return to_signal(sum / max(weights, 1e-6));
+}
+
+float lanczos2(float d)
+{
+   float x = abs(d);
+   if (x < 1e-5)
+      return 1.0;
+   if (x >= 2.0)
+      return 0.0;
+   float px = PI * x;
+   return (sin(px) / px) * (sin(0.5 * px) / (0.5 * px));
+}
+
+// 4-tap vertical Lanczos-2 in linear light with anti-ringing clamp.
+vec3 vertical_lanczos_ar(float left, float right, float y, float shown_y, float lines)
+{
+   float cy = clamp(y, 0.0, lines - 1.0);
+   float sy = (cy + 0.5) * shown_y / lines - 0.5;
+   float base = floor(sy);
+   float f = sy - base;
+   vec3 c0 = row_linear(left, right, base - 1.0);
+   vec3 c1 = row_linear(left, right, base);
+   vec3 c2 = row_linear(left, right, base + 1.0);
+   vec3 c3 = row_linear(left, right, base + 2.0);
+   float w0 = lanczos2(-1.0 - f);
+   float w1 = lanczos2(-f);
+   float w2 = lanczos2(1.0 - f);
+   float w3 = lanczos2(2.0 - f);
+   vec3 value = (w0 * c0 + w1 * c1 + w2 * c2 + w3 * c3) / (w0 + w1 + w2 + w3);
+   return clamp(value, min(c1, c2), max(c1, c2));
+}
+
+// 1D vertical Contrast Adaptive Sharpening in linear light.
+// Adapted from AMD FidelityFX CAS (MIT License):
+//
+// Copyright (c) 2019-2021 Advanced Micro Devices, Inc. All rights reserved.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+vec3 cas_vertical(vec3 up, vec3 mid, vec3 dn, float peak)
+{
+   vec3 mn = min(min(up, mid), dn);
+   vec3 mx = max(max(up, mid), dn);
+   vec3 amp = sqrt(clamp(min(mn + 0.06, 1.06 - mx) / max(mx, vec3(0.06)), 0.0, 1.0));
+   vec3 w = amp * (-peak);
+   return clamp((mid + w * (up + dn)) / (1.0 + 2.0 * w), vec3(0.0), vec3(1.0));
 }
 
 void main()
@@ -147,6 +228,15 @@ void main()
 
    float left = x * shown.x / width;
    float right = (x + 1.0) * shown.x / width;
+   if (turns == 0u && params.TP_SCALE > 0.5 && lines > game_lines + 0.5)
+   {
+      vec3 up = vertical_lanczos_ar(left, right, y - 1.0, shown.y, lines);
+      vec3 mid = vertical_lanczos_ar(left, right, y, shown.y, lines);
+      vec3 dn = vertical_lanczos_ar(left, right, y + 1.0, shown.y, lines);
+      FragColor.rgb = to_signal(cas_vertical(up, mid, dn, 0.24));
+      return;
+   }
+
    float top = y * shown.y / lines;
    float bottom = (y + 1.0) * shown.y / lines;
    if (params.TP_SHARP > 0.5 && lines < game_lines - 0.5)

@@ -270,6 +270,22 @@ def test_a_filter_chosen_on_the_tv_shows_in_the_window(player: Player) -> None:
     assert player.heard() == []  # Nothing to reload: the session knows.
 
 
+def test_a_handheld_scaler_chosen_on_the_tv_shows_in_the_window(player: Player) -> None:
+    window = player.window
+    player.lines.append({"settings": {"handheld_scaler": "fsr"}})
+    window._start_or_stop()
+    player.until(lambda: window.settings.handheld_scaler is settings.Scaler.FSR)
+    assert window.scaler_row.get_selected() == list(settings.Scaler).index(settings.Scaler.FSR)
+    assert window.scaler_row.get_subtitle() == settings.SCALER_CHOICES[settings.Scaler.FSR][1]
+    assert player.heard() == []  # Nothing to reload: the session knows.
+    # Selecting GBA with Full screen + FSR disables the analog filter row.
+    window._update(replace(window.settings, gba_picture=settings.Handheld.FULL))
+    gba_index = [s.folder for s in SYSTEMS].index("nintendo_gba")
+    window.filter_system.set_selected(gba_index)
+    assert not window.filter_row.get_sensitive()
+    assert window.filter_row.get_subtitle() == "Not available with Edge-adaptive (FSR)"
+
+
 def test_a_color_scheme_chosen_on_the_tv_stays_chosen(player: Player) -> None:
     """The window has no row for it, and must not save its own older one later."""
     window = player.window

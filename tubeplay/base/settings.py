@@ -21,6 +21,22 @@ class Handheld(StrEnum):
     STRETCHED = "stretched"
 
 
+class Scaler(StrEnum):
+    """How a handheld's full-screen picture is scaled onto the TV's lines."""
+
+    BOX = "box"
+    SHARP = "sharp"
+    FSR = "fsr"
+
+
+# What each handheld scaler is called, and what it does. Shown in the PC app and on the TV.
+SCALER_CHOICES = {
+    Scaler.BOX: ("Box (even)", "Even brightness, softer vertical edges"),
+    Scaler.SHARP: ("Sharp (Lanczos)", "Crisper vertical edges with anti-ringing"),
+    Scaler.FSR: ("Edge-adaptive (FSR)", "Sharpens diagonals and edges cleanly"),
+}
+
+
 class Filter(StrEnum):
     """An analog filter. Its place in this list is its number in data/filter.slang."""
 
@@ -102,6 +118,7 @@ class Settings:
     limits: TvLimits = field(default_factory=TvLimits)
     gba_picture: Handheld = Handheld.ORIGINAL
     gb_picture: Handheld = Handheld.ORIGINAL
+    handheld_scaler: Scaler = Scaler.BOX
     sharp: bool = True  # How to fit a game with too many lines. See picture.py.
     # The analog filter of each system that has one, by the system's folder.
     filters: dict[str, Filter] = field(default_factory=dict)
@@ -203,6 +220,7 @@ def parse(data: dict[str, Any]) -> Settings:
         limits=TvLimits(low, high, int(_clamped(limits.get("max_lines"), 240, 288, 240))),
         gba_picture=_choice(Handheld, data.get("gba_picture"), base.gba_picture),
         gb_picture=_choice(Handheld, data.get("gb_picture"), base.gb_picture),
+        handheld_scaler=_choice(Scaler, data.get("handheld_scaler"), base.handheld_scaler),
         sharp=data.get("sharp") is not False,
         filters=_filters(data.get("filters")),
         emulators=_emulators(data.get("emulators")),

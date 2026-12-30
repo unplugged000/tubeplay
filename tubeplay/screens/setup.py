@@ -24,9 +24,11 @@ from tubeplay.base.settings import (  # noqa: E402
     CORE_FILTER_ON,
     FILTER_CHOICES,
     SAVER_MINUTES,
+    SCALER_CHOICES,
     Audio,
     Filter,
     Handheld,
+    Scaler,
     Settings,
 )
 from tubeplay.base.timing import slow_timing  # noqa: E402
@@ -52,7 +54,12 @@ from tubeplay.input.controllers import (  # noqa: E402
 from tubeplay.input.evdev import Event  # noqa: E402
 from tubeplay.input.pads import Pad, PadClient, Tracker  # noqa: E402
 from tubeplay.play import onpc  # noqa: E402
-from tubeplay.play.session import HELPER, clean_up, run_helper  # noqa: E402
+from tubeplay.play.session import (  # noqa: E402
+    HELPER,
+    clean_up,
+    handheld_unscaled_reason,
+    run_helper,
+)
 
 # The width of a list's options. Longer ones continue on the next line.
 LIST_CHARACTERS = 32
@@ -791,6 +798,7 @@ class Window(Adw.ApplicationWindow):
         self.settings = settings.parse(asdict(self.settings) | changed)
         self._show_signal()
         self._show_filter()
+        self._show_scaler()
         self.volume.set_value(self.settings.volume)
         self.rumble.set_value(self.settings.rumble)
 
@@ -1238,23 +1246,23 @@ class Window(Adw.ApplicationWindow):
         labels = [label for _, label in HANDHELD_CHOICES]
         values = [value for value, _ in HANDHELD_CHOICES]
         gba = _combo("Game Boy Advance", labels, values.index(self.settings.gba_picture))
-        gba.connect(
-            "notify::selected",
-            lambda row, _: self._update(
-                replace(self.settings, gba_picture=values[row.get_selected()])
-            ),
-        )
+        gba.connect("notify::selected", self._handheld_changed, "gba_picture", values)
         game_boy = _combo(
             "Game Boy and Game Boy Color", labels, values.index(self.settings.gb_picture)
         )
-        game_boy.connect(
-            "notify::selected",
-            lambda row, _: self._update(
-                replace(self.settings, gb_picture=values[row.get_selected()])
-            ),
-        )
+        game_boy.connect("notify::selected", self._handheld_changed, "gb_picture", values)
         handhelds.add(gba)
         handhelds.add(game_boy)
+        scaler_values = list(SCALER_CHOICES)
+        scaler_labels = [label for label, _ in SCALER_CHOICES.values()]
+        self.scaler_row = _combo(
+            "Full-screen scaling",
+            scaler_labels,
+            scaler_values.index(self.settings.handheld_scaler),
+            SCALER_CHOICES[self.settings.handheld_scaler][1],
+        )
+        self.scaler_row.connect("notify::selected", self._scaler_chosen)
+        handhelds.add(self.scaler_row)
         page.add(handhelds)
 
         lag = Adw.PreferencesGroup(title="Input lag")
@@ -1326,11 +1334,38 @@ class Window(Adw.ApplicationWindow):
         self._update(replace(self.settings, filters=filters))
         self._check_core_filter()
 
+    def _handheld_changed(
+        self, row: Adw.ComboRow, _: object, field: str, values: list[Handheld]
+    ) -> None:
+        chosen = values[row.get_selected()]
+        updated = (
+            replace(self.settings, gba_picture=chosen)
+            if field == "gba_picture"
+            else replace(self.settings, gb_picture=chosen)
+        )
+        self._update(updated)
+        self._check_core_filter()
+
+    def _show_scaler(self) -> None:
+        chosen = self.settings.handheld_scaler
+        self.scaler_row.set_selected(list(SCALER_CHOICES).index(chosen))
+        self.scaler_row.set_subtitle(SCALER_CHOICES[chosen][1])
+
+    def _scaler_chosen(self, row: Adw.ComboRow, _: object) -> None:
+        chosen = list(SCALER_CHOICES)[row.get_selected()]
+        self.scaler_row.set_subtitle(SCALER_CHOICES[chosen][1])
+        self._update(replace(self.settings, handheld_scaler=chosen))
+        self._check_core_filter()
+
     def _check_core_filter(self) -> None:
         """Find out whether the filter can have an effect, and say so."""
         system = SYSTEMS[self.filter_system.get_selected()]
         if system.native_width:
             self._allow_filter("Not available at higher resolutions")
+        elif self.settings.handheld_scaler is Scaler.FSR and not handheld_unscaled_reason(
+            self.settings, system, self.settings.area.height
+        ):
+            self._allow_filter("Not available with Edge-adaptive (FSR)")
         elif self.core_filter is not None and self.core_filter[0] == system.folder:
             self._allow_filter(CORE_FILTER_ON if self.core_filter[1] else "")
         else:
@@ -1400,6 +1435,8 @@ class Window(Adw.ApplicationWindow):
     def _area_changed(self, row: Adw.SpinRow, _: object, name: str) -> None:
         area = replace(self.settings.area, **{name: int(row.get_value())})
         self._update(replace(self.settings, area=area))
+        if name == "height":
+            self._check_core_filter()
 
     # --- Controllers ---------------------------------------------------------
 

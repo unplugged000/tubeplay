@@ -19,6 +19,7 @@ from tubeplay.games.library import Game, Library
 from tubeplay.games.records import Lists
 from tubeplay.games.systems import BY_FOLDER, RECOMPS, System
 from tubeplay.input.evdev import EV_ABS, EV_KEY, Event
+from tubeplay.play import session
 from tubeplay.play.overlay import MENU_BYTES
 from tubeplay.play.stage import Stage
 from tubeplay.screens import saver, tv
@@ -461,16 +462,23 @@ def test_tubeplays_settings_change_from_the_menu_of_a_game(
     def choose(system: System, chosen: Filter) -> None:
         app.session.settings = replace(app.session.settings, filters={system.folder: chosen})
 
+    def choose_scaler(chosen: settings.Scaler) -> None:
+        app.session.settings = replace(app.session.settings, handheld_scaler=chosen)
+
     def turn(step: int) -> None:
         volume = app.session.settings.volume + 5 * step
         app.session.settings = replace(app.session.settings, volume=volume)
 
     app.session = SimpleNamespace(  # type: ignore[assignment]
-        settings=Settings(),
+        settings=Settings(gba_picture=settings.Handheld.FULL),
         audio=SimpleNamespace(sink="tv"),
         muted=False,
         cable_filter_on=lambda: core_filter[0],
         choose_filter=choose,
+        choose_scaler=choose_scaler,
+        handheld_unscaled_reason=lambda g: session.handheld_unscaled_reason(
+            app.session.settings, g.system, 240
+        ),
         turn_volume=turn,
         choose=lambda **changes: setattr(
             app.session, "settings", replace(app.session.settings, **changes)
@@ -518,6 +526,24 @@ def test_tubeplays_settings_change_from_the_menu_of_a_game(
     assert menu.settings[0].info == settings.CORE_FILTER_ON
     game = Game(BY_FOLDER["nintendo_n64"], Path("Game.z64"), "Game")
     assert shown()[0] == ("Filter", "-", True)
+    # Handhelds gain a Scaling row; FSR disables the analog filter row.
+    core_filter[0] = False
+    gba = Game(BY_FOLDER["nintendo_gba"], Path("Advance.gba"), "Advance")
+    game = gba
+    assert shown()[:2] == [("Filter", "Off", False), ("Scaling", "Box (even)", False)]
+    for step, name, key in (
+        (1, "Sharp (Lanczos)", "sharp"),
+        (1, "Edge-adaptive (FSR)", "fsr"),
+        (1, "Box (even)", "box"),
+    ):
+        change("scaler", step)
+        assert menu.settings[1].value == name
+        assert told[-1] == {"handheld_scaler": key}
+        assert menu.settings[0].fixed is (key == "fsr")
+    app.session.settings = replace(app.session.settings, gba_picture=settings.Handheld.ORIGINAL)
+    assert shown()[1] == ("Scaling", "-", True)
+    assert menu.settings[1].info == "Applies when shown full screen."
+    game = Game(BY_FOLDER["nintendo_n64"], Path("Game.z64"), "Game")
     # The sound comes from the PC: there is nothing to set on the TV.
     app.session.audio.sink = None
     assert [label for label, _, _ in shown()] == ["Filter", "Rumble"]

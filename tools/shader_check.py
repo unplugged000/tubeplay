@@ -22,7 +22,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf  # noqa: E402
 
 from tools.filter_model import filtered_line  # noqa: E402
-from tubeplay.base.settings import Filter, Handheld, PictureArea  # noqa: E402
+from tubeplay.base.settings import Filter, Handheld, PictureArea, Scaler  # noqa: E402
 from tubeplay.base.timing import GameTiming, make_mode  # noqa: E402
 from tubeplay.crt.picture import (  # noqa: E402
     UPRIGHT_SHARE,
@@ -52,6 +52,16 @@ CASES = {
     "gba original": ("240x160", AREA, handheld_picture(Handheld.ORIGINAL, 240, 160, 240)),
     "gba full": ("240x160", AREA, handheld_picture(Handheld.FULL, 240, 160, 240)),
     "gba stretched": ("240x160", AREA, handheld_picture(Handheld.STRETCHED, 240, 160, 240)),
+    "gba full sharp": (
+        "240x160",
+        AREA,
+        replace(handheld_picture(Handheld.FULL, 240, 160, 240), scaler=Scaler.SHARP),
+    ),
+    "gba full fsr live": (
+        "240x160",
+        AREA,
+        replace(handheld_picture(Handheld.FULL, 240, 160, 240), scaler=Scaler.FSR),
+    ),
     "gb full": ("160x144", AREA, handheld_picture(Handheld.FULL, 160, 144, 240)),
     "smaller area": ("320x224", SHRUNK, Picture()),
     "sharp 240 in 216": ("320x240", SHRUNK, Picture(sharp=True)),
@@ -138,6 +148,39 @@ def expected_dots(source: int, area: Any, picture: Picture, turns: int = 0) -> l
     return out
 
 
+def _lanczos2(d: float) -> float:
+    x = abs(d)
+    if x < 1e-5:
+        return 1.0
+    if x >= 2.0:
+        return 0.0
+    px = math.pi * x
+    return (math.sin(px) / px) * (math.sin(0.5 * px) / (0.5 * px))
+
+
+def _row_linear(row: int, source: int) -> float:
+    at = max(0, min(source - 1, row))
+    return float(((at * 53) % 256 / 255) ** 2.2)
+
+
+def _vertical_lanczos_ar(y: int, source: int, lines: int) -> float:
+    cy = max(0, min(lines - 1, y))
+    sy = (cy + 0.5) * source / lines - 0.5
+    base = math.floor(sy)
+    f = sy - base
+    c = [_row_linear(base + offset, source) for offset in (-1, 0, 1, 2)]
+    w = [_lanczos2(offset - f) for offset in (-1, 0, 1, 2)]
+    val = sum(ci * wi for ci, wi in zip(c, w, strict=True)) / sum(w)
+    return max(min(c[1], c[2]), min(max(c[1], c[2]), val))
+
+
+def _cas_vertical(up: float, mid: float, dn: float, peak: float = 0.24) -> float:
+    mn, mx = min(up, mid, dn), max(up, mid, dn)
+    amp = math.sqrt(max(0.0, min(1.0, min(mn + 0.06, 1.06 - mx) / max(mx, 0.06))))
+    w = amp * (-peak)
+    return max(0.0, min(1.0, (mid + w * (up + dn)) / (1.0 + 2.0 * w)))
+
+
 def expected(width: int, source: int, area: Any, picture: Picture, turns: int = 0) -> list[float]:
     """Work out each TV line's level from the rules in docs/design.md.
 
@@ -151,6 +194,13 @@ def expected(width: int, source: int, area: Any, picture: Picture, turns: int = 
     lines = min(lines, area.height)
     top = area.y + (area.height - lines) // 2
     out = [0.0] * 240
+    if turns == 0 and picture.scaler is Scaler.SHARP and lines > game:
+        for y in range(lines):
+            up = _vertical_lanczos_ar(y - 1, source, lines)
+            mid = _vertical_lanczos_ar(y, source, lines)
+            dn = _vertical_lanczos_ar(y + 1, source, lines)
+            out[top + y] = 255 * (_cas_vertical(up, mid, dn) ** (1 / 2.2))
+        return out
     for y in range(lines):
         start, end = y * source / lines, (y + 1) * source / lines
         if picture.sharp and lines < game:
@@ -250,6 +300,26 @@ def check(name: str, game: RetroArch) -> bool:
     columns, lines = map(int, size.split("x"))
     turns = TURNS.get(name, 0)
     across, down = (lines, columns) if turns % 2 else (columns, lines)
+    if picture.scaler is Scaler.FSR:
+        got = [data[y * stride + 1280 * step] for y in range(240)]
+        top = area.y + (area.height - picture.lines) // 2
+        bars_black = all(v == 0 for v in got[:top] + got[top + picture.lines :])
+        active = got[top : top + picture.lines]
+        box = expected(columns, down, area, replace(picture, scaler=Scaler.BOX), turns)
+        box_active = box[top : top + picture.lines]
+        differs = any(abs(a - b) > 5 for a, b in zip(active, box_active, strict=True))
+        no_errs = not any(
+            "[ERROR]" in line and "Slang" in line for line in game.log_text().splitlines()
+        )
+        lit = [x for x, level in enumerate(row) if level]
+        share = (lit[-1] - lit[0] + 1) / area.width if lit else 0.0
+        good = bars_black and differs and no_errs and abs(share - picture.width_share) < 0.002
+        status = "ok " if good else "BAD"
+        print(
+            f"{status} {name}: bars={bars_black}, differs={differs}, width {share:.3f}",
+            flush=True,
+        )
+        return good
     if name.startswith("dots"):
         got, want = list(row), expected_dots(across, area, picture, turns)
     else:
