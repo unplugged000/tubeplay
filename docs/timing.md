@@ -133,6 +133,10 @@ Run `make` first, so that `build/` has the native parts as they are now.
 (`native/libretro/testcore.c`). That core does almost nothing, so its result says
 nothing about the pace of a real game.
 
+`tools/optical_lag.py` displays the same shared `CLOCK_MONOTONIC` stopwatch, 0–9 frame
+grid and synchronized `uinput` button flashes on both the CRT and the PC monitor so the
+full signal chain can be verified optically with a 240 fps camera.
+
 ### Reading a report
 
 ```

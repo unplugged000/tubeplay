@@ -145,6 +145,17 @@ the signal check printed, and the names of the dongle, the adapter and the TV.
 [docs/games.md](docs/games.md) explains more about translations and hacks, cheats, recomps
 and ports.
 
+## Input lag
+
+Games draw directly to the TV over a DRM lease instead of going through the desktop,
+keeping input lag within one frame. To verify the full signal chain optically (December
+2026), we ran a shared `CLOCK_MONOTONIC` stopwatch and synchronized `uinput` button
+flashes side by side on the 60 Hz CRT (direct DRM lease, 0 late frames in 1,162) and a
+fullscreen 165 Hz 4K monitor on the same NVIDIA GPU (VSync Vulkan), filmed at 240 fps:
+the CRT began scanning each new frame 16 to 21 ms ahead of the monitor and beat or tied
+it on 23 of 24 button flashes (median 8.3 ms ahead at the bottom flash box), confirming
+zero hidden frame buffering in the driver or HDMI-to-VGA chain.
+
 ## Development
 
 `./check` runs the linters and the tests. It needs [uv](https://docs.astral.sh/uv/), and

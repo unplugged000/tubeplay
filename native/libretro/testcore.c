@@ -6,6 +6,7 @@
  *   colors every column has its own color, to check the analog filters
  *   bars   alternating black and white lines
  *   mark   black, with a small dim square while a button is held
+ *   clock  shared CLOCK_MONOTONIC stopwatch, 0-9 frame grid and button flash
  *   swap   changes between 240 and 480 lines every second
  *   grow   raises its largest frame size every second, so that RetroArch starts
  *          its video driver again, as some cores do when a filter is chosen
@@ -45,10 +46,14 @@ static unsigned width = 320, height = 240;
 static double rate = 60.0;
 static char pattern[16] = "rows";
 static unsigned long frame;
+static unsigned long press_count;
 static int held;
 static unsigned seen;
 static long sleep_ms;
 static unsigned largest = MAX_HEIGHT;
+static int64_t clock_epoch;
+static int64_t frame_now_ns;
+static char clock_label[8] = "CRT";
 static FILE *trace;
 static void (*next_frame)(long);
 
@@ -102,20 +107,153 @@ static void setup(void)
 {
    const char *spec = getenv("TUBEPLAY_TEST");
    const char *path = getenv("TUBEPLAY_TEST_LOG");
+   const char *epoch = getenv("TUBEPLAY_CLOCK_EPOCH");
+   const char *label = getenv("TUBEPLAY_CLOCK_LABEL");
    if (spec)
       sscanf(spec, "%ux%u@%lf:%15s", &width, &height, &rate, pattern);
    if (width < 1 || width > MAX_WIDTH || height < 1 || height > MAX_HEIGHT)
       width = 320, height = 240;
    if (!strcmp(pattern, "grow"))
       largest = 512;
+   if (epoch)
+      clock_epoch = strtoll(epoch, NULL, 10);
+   if (label && label[0])
+      snprintf(clock_label, sizeof(clock_label), "%.7s", label);
    if (path && !trace)
       trace = fopen(path, "w");
    next_frame = (void (*)(long))dlsym(RTLD_DEFAULT, "tubeplay_next_frame");
 }
 
+static void fill_rect(unsigned lines, unsigned x, unsigned y, unsigned w, unsigned h,
+                      uint32_t color)
+{
+   for (unsigned dy = 0; dy < h && y + dy < lines; dy++)
+      for (unsigned dx = 0; dx < w && x + dx < width; dx++)
+         pixels[(y + dy) * width + (x + dx)] = color;
+}
+
+static void draw_outline(unsigned lines, unsigned x, unsigned y, unsigned w, unsigned h,
+                         unsigned thick, uint32_t color)
+{
+   fill_rect(lines, x, y, w, thick, color);
+   if (h > thick)
+      fill_rect(lines, x, y + h - thick, w, thick, color);
+   fill_rect(lines, x, y, thick, h, color);
+   if (w > thick)
+      fill_rect(lines, x + w - thick, y, thick, h, color);
+}
+
+static const uint8_t *clock_glyph(char ch)
+{
+   static const struct { char ch; uint8_t rows[7]; } font[] = {
+      { '0', { 0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E } },
+      { '1', { 0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E } },
+      { '2', { 0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F } },
+      { '3', { 0x1F, 0x02, 0x04, 0x06, 0x01, 0x11, 0x0E } },
+      { '4', { 0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02 } },
+      { '5', { 0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E } },
+      { '6', { 0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E } },
+      { '7', { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 } },
+      { '8', { 0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E } },
+      { '9', { 0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C } },
+      { '.', { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C } },
+      { ':', { 0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00 } },
+      { 'A', { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 } },
+      { 'C', { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E } },
+      { 'F', { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10 } },
+      { 'H', { 0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 } },
+      { 'I', { 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E } },
+      { 'M', { 0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11 } },
+      { 'N', { 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11 } },
+      { 'O', { 0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E } },
+      { 'P', { 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10 } },
+      { 'R', { 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 } },
+      { 'T', { 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 } },
+      { 'W', { 0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11 } },
+      { 'Z', { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F } },
+   };
+   for (size_t i = 0; i < sizeof(font) / sizeof(font[0]); i++)
+      if (font[i].ch == ch)
+         return font[i].rows;
+   return NULL;
+}
+
+static void draw_text(unsigned lines, unsigned x, unsigned y, unsigned scale, uint32_t color,
+                      const char *text)
+{
+   for (size_t i = 0; text[i]; i++)
+   {
+      const uint8_t *rows = clock_glyph(text[i]);
+      if (rows)
+         for (unsigned r = 0; r < 7; r++)
+            for (unsigned c = 0; c < 5; c++)
+               if (rows[r] & (1u << (4 - c)))
+                  fill_rect(lines, x + (unsigned)i * 6 * scale + c * scale, y + r * scale,
+                            scale, scale, color);
+   }
+}
+
+static void draw_clock(unsigned lines)
+{
+   int64_t elapsed_ms = frame_now_ns > clock_epoch ? (frame_now_ns - clock_epoch) / 1000000 : 0;
+   unsigned sec = (unsigned)((elapsed_ms / 1000) % 100);
+   unsigned ms = (unsigned)(elapsed_ms % 1000);
+   char text[32];
+
+   memset(pixels, 0, (size_t)width * lines * sizeof(*pixels));
+
+   /* Top and bottom parity bars make the CRT's rolling scan visible at 240 fps. */
+   unsigned bar_x = (frame & 1) ? 160 : 16;
+   fill_rect(lines, bar_x, 18, 144, 2, 0xFFFF00);
+   fill_rect(lines, bar_x, 220, 144, 2, 0xFFFF00);
+
+   snprintf(text, sizeof(text), "%02u.%03u", sec, ms);
+   draw_text(lines, 55, 24, 6, 0xFFFFFF, text);
+
+   unsigned active = (unsigned)(frame % 10);
+   for (unsigned i = 0; i < 10; i++)
+   {
+      unsigned bx = 22 + i * 28;
+      char digit[2] = { (char)('0' + i), '\0' };
+      if (i == active)
+      {
+         fill_rect(lines, bx, 74, 24, 30, 0x00FFFF);
+         draw_text(lines, bx + 5, 79, 3, 0x000000, digit);
+      }
+      else
+      {
+         draw_outline(lines, bx, 74, 24, 30, 1, 0x484848);
+         draw_text(lines, bx + 5, 79, 3, 0x707070, digit);
+      }
+   }
+
+   snprintf(text, sizeof(text), "%-3.3s F:%04lu P:%02lu", clock_label, frame % 10000UL,
+            press_count % 100UL);
+   draw_text(lines, 71, 112, 2, 0xCCCCCC, text);
+
+   if (held)
+   {
+      fill_rect(lines, 22, 134, 276, 80, 0xFFFFFF);
+      snprintf(text, sizeof(text), "HIT %02lu", press_count % 100UL);
+      draw_text(lines, 72, 156, 5, 0x000000, text);
+   }
+   else
+   {
+      draw_outline(lines, 22, 134, 276, 80, 2, 0x484848);
+      snprintf(text, sizeof(text), "WAIT %02lu", press_count % 100UL);
+      draw_text(lines, 78, 160, 4, 0x606060, text);
+   }
+}
+
 static void draw(unsigned lines)
 {
    static unsigned drawn;
+   if (!strcmp(pattern, "clock"))
+   {
+      drawn = 0;
+      draw_clock(lines);
+      return;
+   }
    int dots = !strcmp(pattern, "dots"), mark = !strcmp(pattern, "mark");
    if (lines == drawn && !mark)
       return;
@@ -160,15 +298,17 @@ void retro_run(void)
             seen |= 1u << (port * 16 + id);
    if (sleep_ms > 0)
       nanosleep(&(struct timespec){ sleep_ms / 1000, sleep_ms % 1000 * 1000000 }, NULL);
+   struct timespec at;
+   clock_gettime(CLOCK_MONOTONIC, &at);
+   frame_now_ns = (int64_t)at.tv_sec * 1000000000LL + at.tv_nsec;
    if (now != held)
    {
-      struct timespec at;
-      clock_gettime(CLOCK_MONOTONIC, &at);
+      if (now)
+         press_count++;
       held = now;
       if (trace)
       {
-         fprintf(trace, "%lu %d %lld\n", frame, held,
-                 (long long)at.tv_sec * 1000000000LL + at.tv_nsec);
+         fprintf(trace, "%lu %d %lld\n", frame, held, (long long)frame_now_ns);
          fflush(trace);
       }
    }
@@ -280,15 +420,16 @@ const char *tubeplay_test_value(const char *key)
    return environment(RETRO_ENVIRONMENT_GET_VARIABLE, &asked) ? asked.value : NULL;
 }
 
-void retro_reset(void) { frame = 0; }
-size_t retro_serialize_size(void) { return sizeof(frame) + sizeof(held); }
+void retro_reset(void) { frame = 0; press_count = 0; }
+size_t retro_serialize_size(void) { return sizeof(frame) + sizeof(press_count) + sizeof(held); }
 
 bool retro_serialize(void *data, size_t size)
 {
    if (size < retro_serialize_size())
       return false;
    memcpy(data, &frame, sizeof(frame));
-   memcpy((char *)data + sizeof(frame), &held, sizeof(held));
+   memcpy((char *)data + sizeof(frame), &press_count, sizeof(press_count));
+   memcpy((char *)data + sizeof(frame) + sizeof(press_count), &held, sizeof(held));
    return true;
 }
 
@@ -297,7 +438,8 @@ bool retro_unserialize(const void *data, size_t size)
    if (size < retro_serialize_size())
       return false;
    memcpy(&frame, data, sizeof(frame));
-   memcpy(&held, (const char *)data + sizeof(frame), sizeof(held));
+   memcpy(&press_count, (const char *)data + sizeof(frame), sizeof(press_count));
+   memcpy(&held, (const char *)data + sizeof(frame) + sizeof(press_count), sizeof(held));
    return true;
 }
 
