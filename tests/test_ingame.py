@@ -391,10 +391,16 @@ def test_delete_requires_two_presses_and_cancels_on_move(tmp_path: Path) -> None
     assert menu.act(Action.REMOVE) is None  # Slot 3 is empty.
     assert menu.confirm_delete is None
 
-    # Returning to Slot 2 and pressing Select twice deletes it.
+    # Returning to Slot 2: an external notice disarms delete confirmation.
     menu.act(Action.UP)
     assert menu.act(Action.REMOVE) is None
+    assert menu.confirm_delete == 2
+    menu.notice = "Controller disconnected"
+    assert menu.confirm_delete is None
+    assert menu.act(Action.REMOVE) is None  # Re-prompts instead of deleting.
+    assert menu.confirm_delete == 2
     assert menu.act(Action.REMOVE) == MenuCommand(CommandKind.DELETE_SLOT, 2)
+    assert (menu.notice, menu.notice_danger, menu.confirm_delete) == ("Deleted Slot 2", False, None)
 
 
 def test_render_produces_full_320x240_rgba_frames(tmp_path: Path) -> None:
@@ -807,3 +813,36 @@ def test_tv_app_tracks_in_game_menu_sliding(
     assert app._menu_stood(menu) == 0.0
     app._show_menu(overlay, menu)
     assert app.menu_slid == (0, 0)
+
+
+def test_shrinking_menu_sections_clamps_cursors_and_exits_empty_screens(tmp_path: Path) -> None:
+    menu = _menu(tmp_path, has_options=True)
+    opt = core_options.LiveOption("opt", "Opt", "a", (("a", "A"), ("b", "B")))
+    menu.set_options([opt], {}, per_game=False)
+    menu.set_discs(["Disc 1", "Disc 2", "Disc 3"], 2)
+    menu.set_cheats(["Cheat 1"], [])
+    menu.set_settings([MenuSetting("volume", "Volume", "100%")])
+
+    # Stand on the last main row ("Close Game") and remove every optional section.
+    menu.act(Action.UP)
+    assert menu.main_cursor == len(menu.main_items) - 1
+    menu.disc_cursor = 2
+    menu.set_discs(["Disc 1", "Disc 2"], 0)
+    assert menu.disc_cursor == 1
+    menu.set_discs(["Disc 1"], 0)
+    assert menu.disc_cursor == 0
+    assert menu.main_cursor == len(menu.main_items) - 1
+
+    menu.set_cheats([], [])
+    assert menu.main_cursor == len(menu.main_items) - 1
+
+    menu.set_settings([])
+    assert menu.main_cursor == len(menu.main_items) - 1
+
+    # Emptying options while on ScreenKind.OPTIONS returns to MAIN and keeps main_cursor in bounds.
+    menu.screen = ScreenKind.OPTIONS
+    menu.set_options([], {}, per_game=False)
+    assert menu.screen is ScreenKind.MAIN
+    assert menu.main_cursor == len(menu.main_items) - 1
+    assert menu.act(Action.CONFIRM) is None  # Prompts CLOSE_AGAIN instead of IndexError.
+    assert menu.notice == CLOSE_AGAIN

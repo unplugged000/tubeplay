@@ -240,9 +240,10 @@ def test_a_50_hz_signal_moves_farther_up_and_down() -> None:
 def test_a_50_hz_mode_fits_the_edid_wherever_its_signal_is(
     refresh: float, lines: int, y: int
 ) -> None:
-    for x in SIGNAL_X:
+    for x in (*SIGNAL_X, -500, 500):
         mode = make_mode(GameTiming(refresh, lines), 3840, TvSignal(), TvSignal(x, y, 80))
         assert mode.slow
+        assert mode.h_front <= 1023
         assert check_edid(build_edid([mode])) == 1
 
 

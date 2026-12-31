@@ -22,6 +22,7 @@ H_STEP = 8
 # What moving the signal must leave of the porches. The TV and the converter
 # find the black level in the back porch, and the beam needs time to return.
 H_FRONT_MIN_US, H_BACK_MIN_US = 0.8, 4.7
+H_FRONT_MAX = 1023  # An EDID has ten bits for it.
 V_FRONT_MIN, V_BACK_MIN = 1, 8  # Lines.
 V_FRONT_MAX = 63  # An EDID has six bits for it. Only a 50 Hz mode has that many lines.
 # A mode with this many lines or more in all counts as a 50 Hz mode, which can
@@ -110,7 +111,7 @@ class CrtMode:
         """
         clock = self.pixel_clock / 1_000_000
         left = H_STEP * round(-signal.x * self.width / 1000 / H_STEP)
-        left = min(left, self.h_back - math.ceil(H_BACK_MIN_US * clock))
+        left = min(left, self.h_back - math.ceil(H_BACK_MIN_US * clock), H_FRONT_MAX - self.h_front)
         left = max(left, math.ceil(H_FRONT_MIN_US * clock) - self.h_front)
         up = min(-signal.y, self.v_back - V_BACK_MIN, V_FRONT_MAX - self.v_front)
         up = max(up, V_FRONT_MIN - self.v_front)

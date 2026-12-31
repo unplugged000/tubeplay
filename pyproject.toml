@@ -8,7 +8,7 @@ requires-python = ">=3.14"
 dependencies = []
 
 [dependency-groups]
-dev = ["mypy", "pygobject-stubs", "pytest", "ruff"]
+dev = ["hypothesis", "mypy", "pygobject-stubs", "pytest", "ruff"]
 mutate = ["mutmut"]
 
 [tool.uv]

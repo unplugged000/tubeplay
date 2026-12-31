@@ -338,7 +338,6 @@ class InGameMenu:
         # tubeplay's settings, as the TV browser and the PC app have them.
         self.settings: list[MenuSetting] = []
         self.setting_cursor = 0
-        self.confirm_delete: int | None = None
         self.notice: str | None = None
         self.notice_danger = False
         self.slots: list[SlotInfo] = []
@@ -384,6 +383,9 @@ class InGameMenu:
         else:
             self.option_cursor = 0
             self.option_top = 0
+            if self.screen is ScreenKind.OPTIONS:
+                self.screen = ScreenKind.MAIN
+        self._clamp_main()
 
     def set_discs(self, names: Sequence[str], current: int) -> None:
         """Say which discs the game has. Fewer than two: nothing to change."""
@@ -391,6 +393,8 @@ class InGameMenu:
         self.disc = current if 0 <= current < len(self.discs) else 0
         if len(self.discs) < 2 and self.screen is ScreenKind.DISCS:
             self.screen = ScreenKind.MAIN
+        self._move_disc(min(self.disc_cursor, max(0, len(self.discs) - 1)))
+        self._clamp_main()
 
     def set_cheats(self, names: Sequence[str], on: Collection[int]) -> None:
         """Say which cheats the game has, and which of them are on."""
@@ -399,6 +403,7 @@ class InGameMenu:
         if not self.cheats and self.screen is ScreenKind.CHEATS:
             self.screen = ScreenKind.MAIN
         self._move_cheat(min(self.cheat_cursor, max(0, len(self.cheats) - 1)))
+        self._clamp_main()
 
     def set_settings(self, settings: Sequence[MenuSetting]) -> None:
         """Say which of tubeplay's settings can be changed here, and what they stand at."""
@@ -406,6 +411,10 @@ class InGameMenu:
         self.setting_cursor = min(self.setting_cursor, max(0, len(self.settings) - 1))
         if not self.settings and self.screen is ScreenKind.SETTINGS:
             self.screen = ScreenKind.MAIN
+        self._clamp_main()
+
+    def _clamp_main(self) -> None:
+        self.main_cursor = min(self.main_cursor, len(self.main_items) - 1)
 
     def _move_cheat(self, cursor: int) -> None:
         self.cheat_cursor = cursor
@@ -447,11 +456,19 @@ class InGameMenu:
         items += [("Relaunch", ""), ("Close Game", "")]
         return items
 
+    @property
+    def confirm_delete(self) -> int | None:
+        """Slot armed for deletion, derived from the visible confirmation notice."""
+        if self.screen in (ScreenKind.SAVE, ScreenKind.LOAD) and self.notice == DELETE_AGAIN.format(
+            self.slot_cursor
+        ):
+            return self.slot_cursor
+        return None
+
     def open_main(self) -> None:
         """Reset to the top-level in-game menu and refresh slots from disk."""
         self.screen = ScreenKind.MAIN
         self.main_cursor = 0
-        self.confirm_delete = None
         self.notice = None
         self.notice_danger = False
         self.refresh()
@@ -536,13 +553,11 @@ class InGameMenu:
                     self.refresh()
                     self.screen = ScreenKind.SAVE
                     self.slot_cursor = self.last_slot
-                    self.confirm_delete = None
                     self.notice = None
                 elif label == "Load State":
                     self.refresh()
                     self.screen = ScreenKind.LOAD
                     self.slot_cursor = self._most_recent_slot()
-                    self.confirm_delete = None
                     self.notice = None
                 elif label == "Change Disc":
                     self.screen = ScreenKind.DISCS
@@ -622,11 +637,7 @@ class InGameMenu:
         return None
 
     def _act_slots(self, action: Action) -> MenuCommand | None:
-        asked = self.notice
-        if action is not Action.REMOVE:
-            self.confirm_delete = None
-            self.notice = None
-            self.notice_danger = False
+        asked, self.notice, self.notice_danger = self.notice, None, False
         match action:
             case Action.UP:
                 self.slot_cursor = (self.slot_cursor - 1) % SLOTS
@@ -638,15 +649,12 @@ class InGameMenu:
                 self.slot_cursor = min(SLOTS - 1, self.slot_cursor + 5)
             case Action.BACK:
                 self.screen = ScreenKind.MAIN
-                self.confirm_delete = None
-                self.notice = None
             case Action.CONFIRM:
                 if self.screen is ScreenKind.SAVE:
                     self.last_slot = self.slot_cursor
                     return MenuCommand(CommandKind.SAVE_SLOT, self.slot_cursor)
                 if not self.slots[self.slot_cursor].exists:
                     self.notice = f"Slot {self.slot_cursor} is empty"
-                    self.notice_danger = False
                     return None
                 if not self._sure(LOAD_AGAIN.format(self.slot_cursor), asked):
                     return None
@@ -656,16 +664,11 @@ class InGameMenu:
                 slot = self.slot_cursor
                 if not self.slots[slot].exists:
                     self.notice = f"Slot {slot} is already empty"
-                    self.notice_danger = False
                     return None
-                if self.confirm_delete == slot:
-                    self.confirm_delete = None
-                    self.notice = f"Deleted Slot {slot}"
-                    self.notice_danger = False
-                    return MenuCommand(CommandKind.DELETE_SLOT, slot)
-                self.confirm_delete = slot
-                self.notice = DELETE_AGAIN.format(slot)
-                self.notice_danger = True
+                if not self._sure(DELETE_AGAIN.format(slot), asked):
+                    return None
+                self.notice = f"Deleted Slot {slot}"
+                return MenuCommand(CommandKind.DELETE_SLOT, slot)
         return None
 
     def _act_options(self, action: Action) -> MenuCommand | None:
