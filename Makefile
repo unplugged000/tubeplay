@@ -77,10 +77,15 @@ build/tubeplay_test_libretro.so: native/libretro/testcore.c native/libretro/libr
 # Warnings and tests for the C code. This needs no TV and no desktop.
 # Only here do warnings count as errors: another compiler may warn about
 # something new, and that must not stop an installation.
-check: all build/warnings build/test_tvlease build/test_tvoverlay build/test_tvframes
+check: all build/warnings build/test_tvlease build/test_tvoverlay build/test_tvframes \
+       build/test_tvborrow build/test_coreoptions build/test_tvwindow build/test_tvstage
 	./build/test_tvlease
 	./build/test_tvoverlay
 	./build/test_tvframes
+	./build/test_tvborrow
+	./build/test_coreoptions
+	./build/test_tvwindow
+	./build/test_tvstage
 
 STRICT = -O2 -Wall -Wextra -Werror -Wshadow -Wformat=2 -Wundef -Wvla -Wstrict-prototypes \
 	-Wnull-dereference -fanalyzer
@@ -102,6 +107,22 @@ build/test_tvframes: tests/native/test_tvframes.c native/stage/tvframes.c native
 build/test_tvoverlay: tests/native/test_tvoverlay.c native/display/tvoverlay.c native/display/tvoverlay.h
 	$(CC) -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-o $@ $<
+
+build/test_tvborrow: tests/native/test_tvborrow.c native/display/tvborrow.c build/drm-lease-v1.c build/drm-lease-v1.h
+	$(CC) -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-Wl,--allow-shlib-undefined -o $@ $< build/drm-lease-v1.c -Ibuild $(DRM) -lwayland-client
+
+build/test_coreoptions: tests/native/test_coreoptions.c native/libretro/coreoptions.c native/libretro/libretro.h native/display/tvoverlay.h
+	$(CC) -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-DTUBEPLAY_TESTING -o $@ $<
+
+build/test_tvwindow: tests/native/test_tvwindow.c native/display/tvwindow.c build/presentation-time.c build/presentation-time.h
+	$(CC) -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-Wl,--allow-shlib-undefined -o $@ $< build/presentation-time.c -Ibuild -lwayland-client -lpthread
+
+build/test_tvstage: tests/native/test_tvstage.c native/stage/tvstage.c native/stage/tvstage.h native/stage/tvstage-shaders.h native/display/tvoverlay.h build/xdg-shell.c build/xdg-shell.h
+	$(CC) -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-Wl,--allow-shlib-undefined -o $@ $< build/xdg-shell.c -Ibuild -lwayland-client -lvulkan -lX11 -lXext -lXrandr -lXtst
 
 build/presentation-time.%: XML = $(PROTOCOLS)/stable/presentation-time/presentation-time.xml
 build/xdg-shell.%: XML = $(PROTOCOLS)/stable/xdg-shell/xdg-shell.xml

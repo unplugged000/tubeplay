@@ -485,6 +485,8 @@ static bool news(void)
    bool live = getenv("TUBEPLAY_LIVE_CHOICES") != NULL;
    for (int i = 0; i < offer_count; i++)
    {
+      if (!offers[i].device && !option_named(offers[i].key))
+         continue;
       const char *value = NULL;
       if (live)
          value = live_value(&offers[i]);
@@ -929,7 +931,10 @@ static bool on_environment(unsigned command, void *data)
    }
 }
 
-__attribute__((constructor)) static void open_core(void)
+#ifndef TUBEPLAY_TESTING
+__attribute__((constructor))
+#endif
+static void open_core(void)
 {
    const char *path = getenv("TUBEPLAY_CORE");
    core.library = path ? dlopen(path, RTLD_LAZY | RTLD_LOCAL) : NULL;
@@ -948,7 +953,10 @@ __attribute__((constructor)) static void open_core(void)
    read_live_choices();
 }
 
-__attribute__((destructor)) static void close_core(void)
+#ifndef TUBEPLAY_TESTING
+__attribute__((destructor))
+#endif
+static void close_core(void)
 {
    if (core_log)
    {

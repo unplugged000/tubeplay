@@ -50,25 +50,6 @@ def gone(pid: int, seconds: float) -> bool:
     return False
 
 
-@pytest.mark.usefixtures("tvborrow")  # It makes the protocol's files in build/.
-def test_the_tvs_dithering_is_put_back(tmp_path: Path) -> None:
-    program = tmp_path / "test_tvborrow"
-    build = PROJECT / "build"
-    flags = subprocess.run(
-        ["pkg-config", "--cflags", "libdrm"], check=True, capture_output=True, text=True
-    ).stdout.split()
-    subprocess.run(
-        [
-            *("cc", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined"),
-            *("-fno-sanitize-recover=all", "-Wl,--allow-shlib-undefined", "-o", program),
-            *(PROJECT / "tests/native/test_tvborrow.c", build / "drm-lease-v1.c"),
-            *("-I", str(build), *flags, "-lwayland-client"),
-        ],
-        check=True,
-    )
-    subprocess.run([program], check=True, timeout=10)
-
-
 @pytest.mark.parametrize(("script", "code"), [("exit 7", 7), ("kill -SEGV $$", 128 + 11)])
 def test_it_ends_with_the_games_exit_code(tvborrow: Path, script: str, code: int) -> None:
     assert start(tvborrow, script).wait(5) == code

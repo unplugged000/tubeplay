@@ -70,11 +70,14 @@ Five kinds of test look for what types and linters cannot see:
   new call to another program or to GNOME needs a stand-in in `tests/world.py`.
 - `tests/test_window.py` runs the real PC app on a display that nobody
   sees. A slow call on the window's thread or an error in a callback fails it.
-- `tests/native/` tests the C code with memory checks: `test_tvlease.c` (mode
-  selection, frame timing, and randomized steady/stress traces with a stand-in for
-  the kernel), `test_tvframes.c` (recomp frame sharing with stand-ins for Vulkan
-  and the stage), `test_tvoverlay.c` (in-game menu overlay and screenshot capture),
-  and `test_tvborrow.c` (DRM lease handover and teardown).
+- `tests/native/` tests the C code with ASan/UBSan in `make check`: `test_tvlease.c`
+  (mode selection, frame timing, and randomized steady/stress traces), `test_tvframes.c`
+  (recomp frame sharing), `test_tvoverlay.c` (in-game menu overlay and screenshot
+  capture), `test_tvborrow.c` (dithering restore, lease acquisition, and mutter #5299
+  teardown ordering), `test_coreoptions.c` (option precedence, wildcard families, cheat
+  length limits, 60-frame disc swaps, and fast-forward), `test_tvwindow.c` (Wayland
+  varargs parsing, fullscreen lock, and presentation feedback logging), and `test_tvstage.c`
+  (area parsing, frame hashing, overlay header state, and `SCM_RIGHTS` socket passing).
 
 ## See a change while tubeplay runs
 
