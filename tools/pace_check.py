@@ -896,9 +896,9 @@ def run_benchmark(args: argparse.Namespace) -> list[PaceReport]:
                             print(f"ERROR: game not found in Library: {key}", flush=True)
                             continue
                         game = session.in_emulator(game)
-                        problem = session.prepare(game, print)
-                        if problem is not None:
-                            print(f"ERROR: prepare {key}: {problem}", flush=True)
+                        ready = session.prepare(game, print)
+                        if isinstance(ready, str):
+                            print(f"ERROR: prepare {key}: {ready}", flush=True)
                             continue
                         core_title = (
                             session.cores.title(game.system.core)
@@ -927,7 +927,7 @@ def run_benchmark(args: argparse.Namespace) -> list[PaceReport]:
                         os.environ["TUBEPLAY_STAGE_LOG"] = str(stage_path)
                         try:
                             try:
-                                session.launch(game, [], lambda: False, print)
+                                session.launch(ready, [], lambda: False, print)
                             except SessionError as error:
                                 print(f"ERROR: {key}: {error}", flush=True)
                                 continue

@@ -43,7 +43,7 @@ from tubeplay.games.systems import RECOMPS, System
 from tubeplay.input.pads import Pad, PadClient, Tracker
 from tubeplay.play.overlay import CAPTURE_H, CAPTURE_W, Overlay
 from tubeplay.play.retroarch import RetroArch
-from tubeplay.play.session import Output, Session, SessionError
+from tubeplay.play.session import Output, Prepared, Session, SessionError
 from tubeplay.play.stage import Stage
 from tubeplay.screens import icons, live, saver
 from tubeplay.screens.browser import (
@@ -1100,9 +1100,9 @@ class TvApp:
     def _say(self, message: str) -> None:
         draw_notice(self.screen, self.session, self._look(), message)
 
-    def _prepare(self, game: Game) -> str | None:
+    def _prepare(self, game: Game) -> Prepared | str:
         """Prepare a game in the background, so that the window stays alive."""
-        answer: list[str | None] = []
+        answer: list[Prepared | str] = []
         said: list[str] = []
 
         def work() -> None:
@@ -1288,15 +1288,17 @@ class TvApp:
         self.relaunch = False
         self._keep_volume(now=True)
         self._say("Loading...")
-        problem = self._prepare(game)
-        if problem is None:
+        ready = self._prepare(game)
+        if isinstance(ready, str):
+            problem: str | None = ready
+        else:
             report("starting game", game=game.title)
             # The TV may leave the desktop now, and GNOME would move a window that
             # is still open to the main monitor. Ubuntu's dock also comes back in
             # front of a window that is fullscreen while the mode changes.
             self._close_window()
             try:
-                self.session.launch(game, self.inputs.pads, self._stopping, self._tell_slow)
+                self.session.launch(ready, self.inputs.pads, self._stopping, self._tell_slow)
                 self._report_playing(game)
                 lost = self._wait_for_game(game)
                 problem = self.session.finish(game)
@@ -1492,7 +1494,8 @@ class TvApp:
 
     def _make_menu(self, game: Game) -> InGameMenu:
         core = bool(game.system.core)
-        spec = None if core else self.session.stage_spec
+        running = self.session.game
+        spec = running.launch.spec if not core and isinstance(running, Stage) else None
         return InGameMenu(
             game.title,
             game.system.name,

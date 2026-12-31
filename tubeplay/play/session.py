@@ -8,7 +8,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -70,6 +70,48 @@ Say = Callable[[str], None]
 
 class SessionError(Exception):
     """The session cannot start or go on, with a message for the player."""
+
+
+@dataclass(frozen=True)
+class PreparedCore:
+    """A RetroArch game prepared to launch."""
+
+    game: Game
+
+
+@dataclass(frozen=True)
+class PreparedStage:
+    """A recomp or port prepared to launch on the stage."""
+
+    game: Game
+    spec: StageSpec
+
+
+@dataclass(frozen=True)
+class PreparedEmulator:
+    """A second emulator prepared to launch on the stage."""
+
+    game: Game
+    place: recomps.Place
+
+
+type Prepared = PreparedCore | PreparedStage | PreparedEmulator
+
+
+def stage_area(base: Area, spec: StageSpec) -> Area:
+    """Apply a stage game's overscan inset inside the player's TV picture area.
+
+    A game with cropped borders gets wider instead, and its sides leave the area. Its
+    height stays, so that each of its lines is still one of the TV's.
+    """
+    width = round(base.width * spec.overscan / 100 * 240 / (240 - 2 * spec.crop))
+    height = round(base.height * spec.overscan / 100)
+    return Area(
+        x=base.x + (base.width - width) // 2,
+        y=base.y + (base.height - height) // 2,
+        width=width,
+        height=height,
+    )
 
 
 def run_helper(*arguments: str, data: bytes = b"") -> dict[str, object]:
@@ -381,10 +423,6 @@ class Session:
         self.slow_mode: CrtMode | None = None
         self.slow_shown = False
         self.game: RetroArch | Stage | None = None
-        # A recomp that runs: what it needs, once `prepare` was there.
-        self.stage_spec: StageSpec | None = None
-        # And where gopher64 and its game are.
-        self.place: recomps.Place | None = None
         # Until when to look for the sound of a recomp, and when to look next.
         self.stream_until = self.stream_look = 0.0
         self.overlay: Overlay | None = None
@@ -500,9 +538,8 @@ class Session:
     def move_signal(self) -> None:
         """Send the signal from its new position. No window may be on the TV."""
         self.audio.stop()
-        self._plan()
-        assert self.menu_mode is not None  # noqa: S101
-        self.output.move(self.modes, self.menu_mode)
+        menu_mode = self._plan()
+        self.output.move(self.modes, menu_mode)
         self.slow_shown = False
         self._start_audio()
 
@@ -575,31 +612,15 @@ class Session:
         if process is not None and send_streams(process, sink):
             self.stream_until = 0.0
 
-    def _stage_area(self, base: Area) -> Area:
-        """Apply a recomp's overscan inset inside the player's TV picture area.
-
-        A game with cropped borders gets wider instead, and its sides leave the area. Its
-        height stays, so that each of its lines is still one of the TV's.
-        """
-        spec = self.stage_spec
-        if spec is None:
-            return base
-        width = round(base.width * spec.overscan / 100 * 240 / (240 - 2 * spec.crop))
-        height = round(base.height * spec.overscan / 100)
-        return Area(
-            x=base.x + (base.width - width) // 2,
-            y=base.y + (base.height - height) // 2,
-            width=width,
-            height=height,
-        )
-
     def _place(self) -> None:
         self.adjust_at = None
         if self.game is not None and self.playing is not None:
             mode = self.game.launch.mode
             area = place_area(self.settings.area, mode.width, mode.lines)
             picture = picture_for(self.settings, self.playing, area.height, self.choices)
-            game_area = self._stage_area(area) if isinstance(self.game, Stage) else area
+            game_area = (
+                stage_area(area, self.game.launch.spec) if isinstance(self.game, Stage) else area
+            )
             self.game.place(game_area, picture)
             if self.overlay is not None:
                 self.overlay.set_rects(area, capture_area(area, picture))
@@ -610,10 +631,9 @@ class Session:
             self.library.create_folders()
         if need_games and not (self.library.root / "roms").is_dir():
             raise SessionError(f"there is no roms folder in {self.library.root}")
-        self._plan()
-        assert self.menu_mode is not None  # noqa: S101
+        menu_mode = self._plan()
         try:
-            self.output.start(self.modes, self.menu_mode)
+            self.output.start(self.modes, menu_mode)
             self.awake.start()
             self.unlocked.start()
             if not self._start_audio():
@@ -629,8 +649,8 @@ class Session:
             self.stop()
             raise
 
-    def _plan(self) -> None:
-        """Choose the modes for the Library and the TV."""
+    def _plan(self) -> CrtMode:
+        """Choose the modes for the Library and the TV. Return the TV browser's mode."""
         chosen = self.settings
         self.signals = self._signals()
         slow = slow_timing(chosen.limits)
@@ -640,9 +660,11 @@ class Session:
         self.modes = plan_modes(
             wanted, chosen.limits, chosen.width, CAPACITY, chosen.signal, chosen.signal_50
         )
-        self.menu_mode = nearest_mode(self.modes, MENU_TIMING)
+        menu_mode = nearest_mode(self.modes, MENU_TIMING)
+        self.menu_mode = menu_mode
         mode = nearest_mode(self.modes, slow) if slow else None
         self.slow_mode = mode if mode is not None and mode.slow else None
+        return menu_mode
 
     def _start_audio(self) -> bool:
         """Open the TV's sound output if it is wanted. Return whether that went well."""
@@ -676,8 +698,8 @@ class Session:
             self.output.show(self.menu_mode)
             self.slow_shown = False
 
-    def prepare(self, game: Game, say: Say) -> str | None:
-        """Get a game ready. Return a message for the player if it cannot run."""
+    def prepare(self, game: Game, say: Say) -> Prepared | str:
+        """Get a game ready. Return a launch handle, or a message for the player."""
         if game.system is RECOMPS:
             return self._prepare_recomp(game, say)
         if game.system is PORTS:
@@ -701,33 +723,31 @@ class Session:
             self.library.unpack(game)
         except (ArchiveError, OSError) as error:
             return f"The game could not be unpacked.\n\n{error}."
-        return None
+        return PreparedCore(game)
 
-    def _prepare_recomp(self, game: Game, say: Say) -> str | None:
+    def _prepare_recomp(self, game: Game, say: Say) -> PreparedStage | str:
         recomp, found = recomps.BY_KEY[game.name], self.library.originals.get(game.name)
         if found is None or not found.path.is_file():
             return f"The original game is gone.\n\n{recomps.advice(self.library.root, recomp)}."
         try:
             saves = self.library.saves(RECOMPS) / recomp.key
             place = recomps.prepare(recomp, found, saves, say)
-            self.stage_spec = StageSpec.from_recomp(recomp, place)
+            spec = StageSpec.from_recomp(recomp, place)
         except (recomps.RecompError, OSError) as error:
             return f"The game is not ready.\n\n{error}."
-        return None
+        return PreparedStage(game, spec)
 
-    def _prepare_gopher64(self, game: Game, say: Say) -> str | None:
+    def _prepare_gopher64(self, game: Game, say: Say) -> PreparedEmulator | str:
         try:
             self.library.unpack(game)
             found, saves = Found(self.library.content(game)), self.library.saves(game.system)
-            self.place = recomps.prepare(gopher64.PROGRAM, found, saves, say)
+            place = recomps.prepare(gopher64.PROGRAM, found, saves, say)
         except (ArchiveError, recomps.RecompError, OSError) as error:
             return f"The game is not ready.\n\n{error}."
-        return None
+        return PreparedEmulator(game, place)
 
-    def _gopher64_spec(self, game: Game, pads: list[Pad]) -> StageSpec:
+    def _gopher64_spec(self, game: Game, place: recomps.Place, pads: list[Pad]) -> StageSpec:
         """Write gopher64's settings for this start, and return what the stage needs."""
-        place = self.place
-        assert place is not None  # noqa: S101 - `prepare` came first.
         changes = controllers.Store.load().systems.get(game.system.folder, {})
         devices = [pad.device.path for pad in pads]
         recomp = gopher64.adapter(place.original, self.choices, changes, devices)
@@ -740,15 +760,15 @@ class Session:
             late=gopher64.pak(self.choices),
         )
 
-    def _prepare_port(self, game: Game) -> str | None:
+    def _prepare_port(self, game: Game) -> PreparedStage | str:
         try:
             saves = self.library.saves(PORTS) / game.name
             script = self.library.path(game)
             ready = portmaster.prepare(script, self.library.root, saves)
-            self.stage_spec = StageSpec.from_port(script, *ready)
+            spec = StageSpec.from_port(script, *ready)
         except (portmaster.PortError, OSError) as error:
             return f"The port is not ready.\n\n{error}."
-        return None
+        return PreparedStage(game, spec)
 
     def recorded(self, game: Game) -> GameTiming | None:
         """Return the timing that the game's core reported. It holds in no other emulator."""
@@ -784,13 +804,25 @@ class Session:
         return overlay.path
 
     def launch(
-        self, game: Game, pads: list[Pad], stopping: Callable[[], bool], tell_slow: Say
+        self, prepared: Prepared, pads: list[Pad], stopping: Callable[[], bool], tell_slow: Say
     ) -> None:
         """Switch to the game's mode and start it."""
+        game = prepared.game
         self.playing = game
-        if not game.system.core:
-            self._launch_on_stage(game, pads, stopping, tell_slow)
-            return
+        match prepared:
+            case PreparedStage(spec=spec):
+                self.core_title = ""
+                self.choices = {}
+                self._launch_on_stage(game, spec, pads, stopping, tell_slow)
+                return
+            case PreparedEmulator(place=place):
+                self.core_title = game.system.emulator
+                self.choices = core_options.active(game, self.core_title)
+                spec = self._gopher64_spec(game, place, pads)
+                self._launch_on_stage(game, spec, pads, stopping, tell_slow)
+                return
+            case PreparedCore():
+                pass
         core_title = self.cores.title(game.system.core)
         self.core_title = core_title
         self.choices = core_options.active(game, core_title)
@@ -836,21 +868,21 @@ class Session:
         self.output_back = False
 
     def _launch_on_stage(
-        self, game: Game, pads: list[Pad], stopping: Callable[[], bool], tell_slow: Say
+        self,
+        game: Game,
+        spec: StageSpec,
+        pads: list[Pad],
+        stopping: Callable[[], bool],
+        tell_slow: Say,
     ) -> None:
-        self.core_title = game.system.emulator
-        self.choices = core_options.active(game, self.core_title)
-        if game.system.emulator:
-            self.stage_spec = self._gopher64_spec(game, pads)
-        assert self.stage_spec is not None  # noqa: S101 - `prepare` came first.
         self.cheats, self.cheats_on = [], []
         mode = self.mode_for(game)
         area = place_area(self.settings.area, mode.width, mode.lines)
         picture = picture_for(self.settings, game, area.height)
         launch = StageLaunch(
-            spec=self.stage_spec,
+            spec=spec,
             mode=mode,
-            area=self._stage_area(area),
+            area=stage_area(area, spec),
             picture=picture,
             pads=[(pad.device, pad.mapping) for pad in pads],
             audio_device=self.audio.sink or self.pc_sink,

@@ -608,7 +608,8 @@ class SlowStage(Stage):
     """Stands in for a recomp that takes a while to save, with an impatient player."""
 
     def __init__(self, app: tv.TvApp, meanwhile: Callable[[], None]) -> None:
-        self.launch: Any = SimpleNamespace(lease=None)
+        spec = SimpleNamespace(quick_save=recomps.TWINE.quick_save, reset="")
+        self.launch: Any = SimpleNamespace(lease=None, spec=spec)
         self.process: Any = SimpleNamespace(poll=lambda: 0 if app.stopping else None)
         self.told: list[str] = []
         self.meanwhile = meanwhile
@@ -666,7 +667,6 @@ def test_a_recomp_saves_once_however_often_the_player_presses(
         cable_filter_on=lambda: False,
         cheats=[],
         cheats_on=[],
-        stage_spec=SimpleNamespace(quick_save=recomps.TWINE.quick_save, reset=""),
     )
     # Save State and its first slot. Back, Load State, and the slot that was saved last,
     # which asks once.

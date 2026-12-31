@@ -274,8 +274,8 @@ def test_a_handheld_scaler_chosen_on_the_tv_shows_in_the_window(
     player: Player, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = player.window
-    pending: list[Callable[[bool | Exception], None]] = []
-    monkeypatch.setattr(setup, "in_background", lambda _work, done: pending.append(done))
+    pending: list[Callable[[Any], None]] = []
+    monkeypatch.setattr(setup, "_dispatch", lambda _work, deliver: pending.append(deliver))
     window._update(replace(window.settings, gba_picture=settings.Handheld.FULL))
     choose(window, "nintendo_gba")
     assert len(pending) == 1  # Background cable-filter check queued while still on Box.
@@ -287,7 +287,7 @@ def test_a_handheld_scaler_chosen_on_the_tv_shows_in_the_window(
     assert player.heard() == []  # Nothing to reload: the session knows.
     assert not window.filter_row.get_sensitive()
     assert window.filter_row.get_subtitle() == "Not available with Edge-adaptive (FSR)"
-    # A stale cable-filter callback from before FSR must not re-enable the filter row.
+    # A stale cable-filter callback from before FSR is cancelled by _Latest generation tracking.
     pending[0](False)
     assert not window.filter_row.get_sensitive()
     assert window.filter_row.get_subtitle() == "Not available with Edge-adaptive (FSR)"
@@ -742,3 +742,186 @@ def test_a_volume_set_on_the_tv_reaches_the_window(player: Player) -> None:
     assert player.heard() == []  # Nothing to reload: the session knows.
     window._update(replace(window.settings, sharp=False))
     assert settings.load().volume == 85
+
+
+def test_rapid_filter_and_guard_changes_never_apply_stale_results(
+    player: Player, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = player.window
+    dispatched: list[tuple[Callable[[], Any], Callable[[Any], None]]] = []
+    monkeypatch.setattr(
+        setup, "_dispatch", lambda work, deliver: dispatched.append((work, deliver))
+    )
+
+    # Switching SNES -> SMD -> SNES drops the earlier SNES check even if it returns last.
+    choose(window, "nintendo_snes")
+    first_snes = dispatched.pop()[1]
+    choose(window, "sega_smd")
+    dispatched.pop()
+    choose(window, "nintendo_snes")
+    second_snes = dispatched.pop()[1]
+    second_snes(False)
+    assert window.filter_row.get_sensitive()
+    first_snes(True)
+    assert window.filter_row.get_sensitive()
+
+    # Rapid TV guard toggles serialize and coalesce bursts so the helper ends in the final state.
+    seen_guards: list[str] = []
+
+    def fake_helper(*args: str) -> dict[str, object]:
+        seen_guards.append(args[1])
+        return {}
+
+    monkeypatch.setattr(setup, "run_helper", fake_helper)
+    window.guard.set_active(False)
+    window._guard_changed(window.guard, None)
+    window.guard.set_active(True)
+    window._guard_changed(window.guard, None)
+    window.guard.set_active(False)
+    window._guard_changed(window.guard, None)
+    assert len(dispatched) == 1
+    while dispatched:
+        work, deliver = dispatched.pop(0)
+        deliver(work())
+    assert seen_guards == ["off", "off"]
+
+
+def test_portmaster_stale_refresh_cannot_clobber_install_or_closed_dialog(
+    player: Player, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = player.window
+
+    def make_port(key: str, title: str, script: str) -> dict[str, object]:
+        return {
+            "name": f"{key}.zip",
+            "items": [script, key],
+            "attr": {
+                "title": title,
+                "desc": title,
+                "inst": "",
+                "arch": ["x86_64"],
+                "rtr": True,
+            },
+            "source": {
+                "repo": "main",
+                "url": f"https://github.com/PortsMaster/PortMaster-New/releases/download/1/{key}.zip",
+                "md5": "abc",
+                "size": 10,
+            },
+        }
+
+    catalog = {
+        "ports": {
+            "alpha.zip": make_port("alpha", "Alpha Port", "Alpha.sh"),
+            "beta.zip": make_port("beta", "Beta Port", "Beta.sh"),
+        }
+    }
+    paths.PORTMASTER.mkdir(parents=True, exist_ok=True)
+    (paths.PORTMASTER / "catalog.json").write_text(json.dumps(catalog))
+    dialog = setup.PortMasterDialog(
+        Path(window.settings.library), window._show_library, window.toast
+    )
+    dialog.present(window)
+    player.until(lambda: dialog.status.get_label() == "2 of 2 x86_64 ports")
+
+    dispatched: list[tuple[Callable[[], Any], Callable[[Any], None]]] = []
+    monkeypatch.setattr(
+        setup, "_dispatch", lambda work, deliver: dispatched.append((work, deliver))
+    )
+    alpha, beta = sorted(dialog.entries, key=lambda entry: entry.key)
+
+    # A focus refresh starts before install, then install finishes first; stale refresh is dropped.
+    dialog._refresh_local()
+    stale_work, stale_deliver = dispatched.pop(0)
+    stale_local = stale_work()
+    assert stale_local == ({}, {})
+
+    def fake_install(entry: portmaster.PortEntry, root: Path) -> None:
+        (root / "roms/ports").mkdir(parents=True, exist_ok=True)
+        (root / "roms/ports" / entry.items[0]).write_text("#!/bin/sh\n")
+
+    monkeypatch.setattr(portmaster, "install_port", fake_install)
+
+    # Concurrent installs commute even when the earlier worker delivers second, and neither
+    # cancels an explicit catalog refresh running at the same time.
+    dialog._load(refresh=False)
+    load_work, load_deliver = dispatched.pop(0)
+    fetched_entries = load_work()
+
+    dialog._install(alpha)
+    alpha_work, alpha_deliver = dispatched.pop(0)
+    dialog._install(beta)
+    beta_work, beta_deliver = dispatched.pop(0)
+
+    beta_result = beta_work()
+    alpha_result = alpha_work()
+    alpha_deliver(alpha_result)
+    beta_deliver(beta_result)
+    assert dialog.installed == frozenset({"alpha", "beta"})
+
+    stale_deliver(stale_local)
+    assert dialog.installed == frozenset({"alpha", "beta"})
+
+    # The explicit catalog refresh delivers fresh entries, starts a local scan, and if another
+    # port change lands mid-scan it re-scans rather than dropping the catalog update.
+    load_deliver(fetched_entries)
+    assert len(dispatched) == 1
+    stale_catalog_scan = dispatched.pop(0)[1]
+    monkeypatch.setattr(
+        portmaster,
+        "uninstall_port",
+        lambda entry, root: (root / "roms/ports" / entry.items[0]).unlink(missing_ok=True),
+    )
+    dialog._remove(beta)
+    remove_work, remove_deliver = dispatched.pop(0)
+    remove_deliver(remove_work())
+    assert dialog.installed == frozenset({"alpha"})
+    assert len(dispatched) == 1  # Re-scheduled catalog local scan after port change.
+    rescan_work, rescan_deliver = dispatched.pop(0)
+    stale_catalog_scan(({}, {}))  # Superseded scan is ignored.
+    rescan_deliver(rescan_work())
+    assert dialog.installed == frozenset({"alpha"})
+
+    # A local scan failure during catalog load surfaces the error instead of hanging on Loading.
+    dialog._load(refresh=False)
+    load_deliver_err = dispatched.pop(0)[1]
+    load_deliver_err(fetched_entries)
+    dispatched.pop(0)[1](OSError("disk error"))
+    assert "disk error" in dialog.status.get_label()
+
+    # Closing the dialog mid-install still fires main-window toast & on_changed, while dropping
+    # catalog loads and ignoring post-close refreshes.
+    toasts: list[str] = []
+    changed_calls = 0
+
+    def on_changed() -> None:
+        nonlocal changed_calls
+        changed_calls += 1
+
+    dialog.toast = toasts.append
+    dialog.on_changed = on_changed
+    dialog._load(refresh=False)
+    closed_load_deliver = dispatched.pop(0)[1]
+    dialog._install(beta)
+    mid_close_work, mid_close_deliver = dispatched.pop(0)
+    dialog.close()
+    closed_load_deliver(fetched_entries)
+    dialog._load(refresh=False)
+    dialog._refresh_local()
+    assert dispatched == []
+    mid_close_deliver(mid_close_work())
+    assert toasts == ["Installed Beta Port"]
+    assert changed_calls == 1
+    assert dialog.installed == frozenset({"alpha"})  # Closed dialog widgets stay untouched.
+
+    # Parent window destroy also triggers PortMasterDialog cleanup and suppresses Window.toast.
+    second = setup.PortMasterDialog(
+        Path(window.settings.library), window._show_library, window.toast
+    )
+    second.present(window)
+    second_load_deliver = dispatched.pop(0)[1]
+    window.destroy()
+    assert second._closed
+    second_load_deliver(fetched_entries)
+    window.toast("ignored after destroy")
+    assert dispatched == []

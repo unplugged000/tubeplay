@@ -154,8 +154,9 @@ def play(
         assert found is not None
         chosen = current.in_emulator(found)
         assert chosen.key == found.key  # Favorites and Recents do not notice.
-        assert current.prepare(chosen, quiet) is None
-        current.launch(chosen, [], lambda: False, quiet)
+        ready = current.prepare(chosen, quiet)
+        assert not isinstance(ready, str), ready
+        current.launch(ready, [], lambda: False, quiet)
         assert isinstance(current.game, FakeStage)
         return current.game.launch, paths.RECOMPS / "gopher64/data"
 

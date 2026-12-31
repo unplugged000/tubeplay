@@ -89,12 +89,8 @@ def _allow(widget: Gtk.Widget, reason: str) -> None:
     widget.set_tooltip_text(reason or None)
 
 
-def in_background[T](work: Callable[[], T], done: Callable[[T | Exception], None]) -> None:
-    """Run something slow in a thread, and hand its result to the window.
-
-    The window must stay responsive, so everything that reads a disk, asks the
-    administrator helper or waits for a device goes through here.
-    """
+def _dispatch[T](work: Callable[[], T], deliver: Callable[[T | Exception], None]) -> None:
+    """Run slow work off the GTK main thread and hand the result back to it."""
 
     def run() -> None:
         result: T | Exception
@@ -105,10 +101,77 @@ def in_background[T](work: Callable[[], T], done: Callable[[T | Exception], None
         GLib.idle_add(finish, result)
 
     def finish(result: T | Exception) -> bool:
-        done(result)
+        deliver(result)
         return False
 
     threading.Thread(target=run, daemon=True).start()
+
+
+class _Latest:
+    """One background slot where a newer run or cancel drops earlier results."""
+
+    def __init__(self) -> None:
+        self._closed = False
+        self._generation = 0
+        self.running = False
+
+    def run[T](self, work: Callable[[], T], done: Callable[[T | Exception], None]) -> None:
+        if self._closed:
+            return
+        self._generation += 1
+        token = self._generation
+        self.running = True
+
+        def finish(result: T | Exception) -> None:
+            if self._closed or self._generation != token:
+                return
+            self.running = False
+            done(result)
+
+        _dispatch(work, finish)
+
+    def cancel(self) -> None:
+        self._generation += 1
+        self.running = False
+
+    def close(self) -> None:
+        self._closed = True
+        self.cancel()
+
+
+class _Serial:
+    """One background slot that runs one worker at a time, coalescing bursts."""
+
+    def __init__(self) -> None:
+        self._closed = False
+        self._busy = False
+        self._pending: tuple[Callable[[], Any], Callable[[Any], None]] | None = None
+
+    def run[T](self, work: Callable[[], T], done: Callable[[T | Exception], None]) -> None:
+        if self._closed:
+            return
+        if self._busy:
+            self._pending = (work, done)
+            return
+        self._busy = True
+        _dispatch(work, lambda result: self._finish(done, result))
+
+    def _finish[T](self, done: Callable[[T | Exception], None], result: T | Exception) -> None:
+        if self._closed:
+            self._busy = False
+            self._pending = None
+            return
+        queued, self._pending = self._pending, None
+        if queued is not None:
+            next_work, next_done = queued
+            _dispatch(next_work, lambda next_result: self._finish(next_done, next_result))
+            return
+        self._busy = False
+        done(result)
+
+    def close(self) -> None:
+        self._closed = True
+        self._pending = None
 
 
 class SessionProcess:
@@ -116,10 +179,14 @@ class SessionProcess:
 
     def __init__(self, changed: Callable[[dict[str, Any]], None]) -> None:
         self.changed = changed
+        self._cleanup = _Latest()
         self.process: subprocess.Popen[bytes] | None = None
         self.reader: LineReader | None = None
         self.watch = 0
         self.state = "stopped"
+
+    def close(self) -> None:
+        self._cleanup.close()
 
     def start(self) -> None:
         self.process = subprocess.Popen(
@@ -172,7 +239,7 @@ class SessionProcess:
             message = "The session ended unexpectedly. Switching the TV off."
             self.changed({"state": "failed", "message": message})
             dead = self.process
-            in_background(lambda: clean_up(dead), self._cleaned_up)
+            self._cleanup.run(lambda: clean_up(dead), self._cleaned_up)
             return
         self.process = self.reader = None
         if self.state == "stopped":
@@ -199,14 +266,6 @@ class SessionProcess:
         return self.running and self.state in ("starting game", "playing")
 
 
-@dataclass(frozen=True)
-class _PortSnapshot:
-    entries: list[PortEntry]
-    installed: frozenset[str]
-    states: dict[str, FilesState]
-    open_dirs: dict[str, Path]
-
-
 def _clean_instructions(entry: PortEntry) -> str:
     text = entry.instructions or entry.description
     if not text:
@@ -226,13 +285,15 @@ class PortMasterDialog(Adw.Dialog):
         self.on_changed = on_changed
         self.toast = toast
         self.entries: list[PortEntry] = []
-        self.installed: frozenset[str] = frozenset()
         self.states: dict[str, FilesState] = {}
         self.open_dirs: dict[str, Path] = {}
         self.expanded: set[str] = set()
         self.busy: set[str] = set()
         self._active_signal: tuple[Gtk.Window, int] | None = None
-        self._refreshing_local = False
+        self._catalog = _Latest()
+        self._local = _Latest()
+        self._pending_entries: list[PortEntry] | None = None
+        self._closed = False
 
         header = Adw.HeaderBar()
         refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh catalog")
@@ -273,7 +334,8 @@ class PortMasterDialog(Adw.Dialog):
         view.add_top_bar(header)
         self.set_child(view)
         self.connect("map", self._watch_focus)
-        self.connect("closed", self._unwatch_focus)
+        self.connect("closed", self._on_closed)
+        self.connect("unrealize", self._on_closed)
         self._load(refresh=False)
 
     def _watch_focus(self, *_: object) -> None:
@@ -284,6 +346,17 @@ class PortMasterDialog(Adw.Dialog):
             handler = root.connect("notify::is-active", self._focus_changed)
             self._active_signal = (root, handler)
 
+    @property
+    def installed(self) -> frozenset[str]:
+        return frozenset(self.states)
+
+    def _on_closed(self, *_: object) -> None:
+        self._closed = True
+        self._pending_entries = None
+        self._catalog.close()
+        self._local.close()
+        self._unwatch_focus()
+
     def _unwatch_focus(self, *_: object) -> None:
         if self._active_signal is None:
             return
@@ -292,56 +365,76 @@ class PortMasterDialog(Adw.Dialog):
         self._active_signal = None
 
     def _focus_changed(self, window: Gtk.Window, _: object) -> None:
-        if window.is_active() and self.entries and not self.busy and not self._refreshing_local:
+        if (
+            window.is_active()
+            and self.entries
+            and not self.busy
+            and not self._catalog.running
+            and not self._local.running
+        ):
             self._refresh_local()
 
-    def _snapshot(self, *, refresh: bool, entries: list[PortEntry] | None = None) -> _PortSnapshot:
-        loaded = portmaster.fetch_catalog(refresh=refresh) if entries is None else entries
-        installed_keys: list[str] = []
+    def _scan_local(
+        self, entries: list[PortEntry]
+    ) -> tuple[dict[str, FilesState], dict[str, Path]]:
         states: dict[str, FilesState] = {}
         open_dirs: dict[str, Path] = {}
-        for entry in loaded:
+        for entry in entries:
             if not portmaster.is_installed(entry, self.library_root):
                 continue
-            installed_keys.append(entry.key)
             states[entry.key] = portmaster.files_state(entry, self.library_root)
             target = portmaster.open_target(entry, self.library_root)
             if target is not None:
                 open_dirs[entry.key] = target
-        return _PortSnapshot(loaded, frozenset(installed_keys), states, open_dirs)
+        return states, open_dirs
 
     def _load(self, *, refresh: bool) -> None:
+        if self._closed:
+            return
         self.status.set_label("Loading PortMaster x86_64 catalog...")
-        in_background(lambda: self._snapshot(refresh=refresh), self._loaded)
+        self._catalog.run(lambda: portmaster.fetch_catalog(refresh=refresh), self._catalog_loaded)
 
-    def _refresh_local(self) -> None:
-        self._refreshing_local = True
-        entries = self.entries
-
-        def done(result: _PortSnapshot | Exception) -> None:
-            self._refreshing_local = False
-            if isinstance(result, Exception):
-                return
-            changed = (
-                result.installed != self.installed
-                or result.states != self.states
-                or result.open_dirs != self.open_dirs
-            )
-            if changed:
-                self._loaded(result)
-                self.on_changed()
-
-        in_background(lambda: self._snapshot(refresh=False, entries=entries), done)
-
-    def _loaded(self, result: _PortSnapshot | Exception) -> None:
+    def _catalog_loaded(self, result: list[PortEntry] | Exception) -> None:
         if isinstance(result, Exception):
+            self._pending_entries = None
+            self._local.cancel()
             self.status.set_label(f"Could not load catalog: {result}")
             return
-        self.entries = result.entries
-        self.installed = result.installed
-        self.states = result.states
-        self.open_dirs = result.open_dirs
-        self._render()
+        self._pending_entries = result
+        self._refresh_local(result)
+
+    def _refresh_local(self, entries: list[PortEntry] | None = None) -> None:
+        if self._closed:
+            return
+        target = self.entries if entries is None else entries
+
+        def done(result: tuple[dict[str, FilesState], dict[str, Path]] | Exception) -> None:
+            if isinstance(result, Exception):
+                if entries is not None:
+                    self._pending_entries = None
+                    self.status.set_label(f"Could not load catalog: {result}")
+                return
+            states, open_dirs = result
+            if entries is not None:
+                self._pending_entries = None
+                self.entries = entries
+                self.states = states
+                self.open_dirs = open_dirs
+                self._render()
+                return
+            if states != self.states or open_dirs != self.open_dirs:
+                self.states = states
+                self.open_dirs = open_dirs
+                self._render()
+                self.on_changed()
+
+        self._local.run(lambda: self._scan_local(target), done)
+
+    def _after_port_change(self) -> None:
+        if self._pending_entries is not None:
+            self._refresh_local(self._pending_entries)
+        else:
+            self._local.cancel()
 
     def _rtr_subtitle(self, entry: PortEntry, installed: bool) -> str:
         tag = "Installed" if installed else "Ready to run"
@@ -439,7 +532,7 @@ class PortMasterDialog(Adw.Dialog):
         mode = self.kind.get_selected()
         shown = 0
         for entry in self.entries:
-            installed = entry.key in self.installed
+            installed = entry.key in self.states
             if mode == 1 and not entry.ready_to_run:
                 continue
             if mode == 2 and entry.ready_to_run:
@@ -458,27 +551,40 @@ class PortMasterDialog(Adw.Dialog):
             return
         self.busy.add(entry.key)
         self._render()
-        entries = self.entries
 
-        def work() -> _PortSnapshot:
+        def work() -> tuple[FilesState, Path | None]:
             portmaster.install_port(entry, self.library_root)
-            return self._snapshot(refresh=False, entries=entries)
+            return (
+                portmaster.files_state(entry, self.library_root),
+                portmaster.open_target(entry, self.library_root),
+            )
 
-        def done(result: _PortSnapshot | Exception) -> None:
+        def done(result: tuple[FilesState, Path | None] | Exception) -> None:
             self.busy.discard(entry.key)
             if isinstance(result, Exception):
                 self.toast(f"{entry.title}: {result}")
-                self._render()
+                if not self._closed:
+                    self._render()
             else:
-                if not entry.ready_to_run and result.states.get(entry.key) is FilesState.MISSING:
-                    self.expanded.add(entry.key)
+                state, target = result
+                missing = not entry.ready_to_run and state is FilesState.MISSING
+                if missing:
                     self.toast(f"Installed {entry.title} — add game files to play")
                 else:
                     self.toast(f"Installed {entry.title}")
                 self.on_changed()
-                self._loaded(result)
+                if not self._closed:
+                    self.states[entry.key] = state
+                    if target is not None:
+                        self.open_dirs[entry.key] = target
+                    else:
+                        self.open_dirs.pop(entry.key, None)
+                    if missing:
+                        self.expanded.add(entry.key)
+                    self._render()
+                    self._after_port_change()
 
-        in_background(work, done)
+        _dispatch(work, done)
 
     def _confirm_remove(self, entry: PortEntry) -> None:
         body = (
@@ -502,24 +608,27 @@ class PortMasterDialog(Adw.Dialog):
             return
         self.busy.add(entry.key)
         self._render()
-        entries = self.entries
 
-        def work() -> _PortSnapshot:
+        def work() -> None:
             portmaster.uninstall_port(entry, self.library_root)
-            return self._snapshot(refresh=False, entries=entries)
 
-        def done(result: _PortSnapshot | Exception) -> None:
+        def done(result: Exception | None) -> None:
             self.busy.discard(entry.key)
             if isinstance(result, Exception):
                 self.toast(f"Could not remove {entry.title}: {result}")
-                self._render()
+                if not self._closed:
+                    self._render()
             else:
-                self.expanded.discard(entry.key)
                 self.toast(f"Removed {entry.title}")
                 self.on_changed()
-                self._loaded(result)
+                if not self._closed:
+                    self.states.pop(entry.key, None)
+                    self.open_dirs.pop(entry.key, None)
+                    self.expanded.discard(entry.key)
+                    self._render()
+                    self._after_port_change()
 
-        in_background(work, done)
+        _dispatch(work, done)
 
 
 class MappingDialog(Adw.Dialog):
@@ -700,6 +809,12 @@ class Window(Adw.ApplicationWindow):
         self.set_default_size(640, 760)
         self.settings = settings.load()
         self.store = Store.load()
+        self._destroyed = False
+        self._filter_task = _Latest()
+        self._sinks_task = _Latest()
+        self._cheats_about = _Latest()
+        self._library_task = _Serial()
+        self._guard_task = _Serial()
         self.session = SessionProcess(self._session_changed)
         self.outputs = connectors()
         self.closing = False
@@ -712,8 +827,6 @@ class Window(Adw.ApplicationWindow):
         self.core_filter: tuple[str, bool] | None = None
         # The running game's system, once the session has named it. See `_follow_game`.
         self.playing_system: str | None = None
-        self.counting = False
-        self.count_again = False
 
         self.toasts = Adw.ToastOverlay()
         stack = Adw.ViewStack()
@@ -740,6 +853,7 @@ class Window(Adw.ApplicationWindow):
         self.toasts.set_child(view)
         self.set_content(self.toasts)
         self.connect("close-request", self._close)
+        self.connect("unrealize", self._on_destroy)
         self._show_status()
         self.stalls: io.TextIOWrapper | None = None
         self._stall_timer = 0
@@ -751,10 +865,14 @@ class Window(Adw.ApplicationWindow):
             GLib.IOCondition.IN | GLib.IOCondition.HUP,
             self._controller_news,
         )
-        in_background(lambda: run_helper("status"), self._helper_status)
+        self._bg(lambda: run_helper("status"), self._helper_status)
         self.connect("map", lambda _: self._ask_about_unknown())
         # Count again after the player added games in the file manager.
         self.connect("notify::is-active", self._focus_changed)
+
+    def _bg[T](self, work: Callable[[], T], done: Callable[[T | Exception], None]) -> None:
+        """Run one externally guarded background task, dropping its result after destroy."""
+        _dispatch(work, lambda result: None if self._destroyed else done(result))
 
     def _sync_stall_watch(self) -> None:
         """Enable the UI stall watchdog only while developer live-code mode is on."""
@@ -803,6 +921,8 @@ class Window(Adw.ApplicationWindow):
         self.rumble.set_value(self.settings.rumble)
 
     def toast(self, text: str) -> None:
+        if self._destroyed:
+            return
         self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=6))
 
     # --- Play ----------------------------------------------------------------
@@ -869,7 +989,7 @@ class Window(Adw.ApplicationWindow):
         self.cheats_button.connect("clicked", lambda _: self._download_cheats())
         self.cheats_row.add_suffix(self.cheats_button)
         library.add(self.cheats_row)
-        in_background(cheats.about, self._show_cheats)
+        self._cheats_about.run(cheats.about, self._show_cheats)
         page.add(library)
 
         sound = Adw.PreferencesGroup(title="Sound")
@@ -909,7 +1029,7 @@ class Window(Adw.ApplicationWindow):
         return page
 
     def _look_for_sinks(self) -> None:
-        in_background(pc_sinks, self._show_sinks)
+        self._sinks_task.run(pc_sinks, self._show_sinks)
 
     def _show_sinks(self, found: dict[str, str] | Exception) -> None:
         if isinstance(found, Exception):
@@ -934,10 +1054,6 @@ class Window(Adw.ApplicationWindow):
     def _show_library(self) -> None:
         """Count the games in the background. A large Library takes a while."""
         self.library_row.set_subtitle(GLib.markup_escape_text(self.settings.library))
-        if self.counting:
-            self.count_again = True
-            return
-        self.counting = True
         library = Library(Path(self.settings.library).expanduser())
 
         def count() -> Counted:
@@ -960,14 +1076,9 @@ class Window(Adw.ApplicationWindow):
                 ports_need_files,
             )
 
-        in_background(count, self._counted)
+        self._library_task.run(count, self._counted)
 
     def _counted(self, result: Counted | Exception) -> None:
-        self.counting = False
-        if self.count_again:
-            self.count_again = False
-            self._show_library()
-            return
         if isinstance(result, Exception):
             self.games_row.set_subtitle(GLib.markup_escape_text(f"Could not be read: {result}"))
             return
@@ -1031,7 +1142,7 @@ class Window(Adw.ApplicationWindow):
             if isinstance(result, Exception):
                 self.toast(f"{recomp.title} did not open: {result}")
 
-        in_background(lambda: onpc.play(recomp, found, saves), done)
+        self._bg(lambda: onpc.play(recomp, found, saves), done)
 
     def _allow_recomps(self) -> None:
         """Let a recomp run on the PC or on the TV. Two would write the same saves."""
@@ -1056,7 +1167,7 @@ class Window(Adw.ApplicationWindow):
                 self.toast(f"The folders could not be created: {result}")
             self._show_library()
 
-        in_background(library.create_folders, done)
+        self._bg(library.create_folders, done)
 
     def _show_cheats(self, known: tuple[int, str] | Exception | None) -> None:
         """Say which cheat database is there. See cheats.py."""
@@ -1077,9 +1188,9 @@ class Window(Adw.ApplicationWindow):
         def done(result: int | Exception) -> None:
             if isinstance(result, Exception):
                 self.toast(f"The cheats could not be downloaded: {result}")
-            in_background(cheats.about, self._show_cheats)
+            self._cheats_about.run(cheats.about, self._show_cheats)
 
-        in_background(cheats.download, done)
+        self._bg(cheats.download, done)
 
     def _open_folder(self, system: str) -> None:
         root = Path(self.settings.library).expanduser()
@@ -1364,6 +1475,7 @@ class Window(Adw.ApplicationWindow):
 
     def _check_core_filter(self) -> None:
         """Find out whether the filter can have an effect, and say so."""
+        self._filter_task.cancel()
         system = SYSTEMS[self.filter_system.get_selected()]
         if system.native_width:
             self._allow_filter("Not available at higher resolutions")
@@ -1372,16 +1484,10 @@ class Window(Adw.ApplicationWindow):
         elif self.core_filter is not None and self.core_filter[0] == system.folder:
             self._allow_filter(CORE_FILTER_ON if self.core_filter[1] else "")
         else:
-
-            def done(on: bool | Exception) -> None:
-                if (
-                    SYSTEMS[self.filter_system.get_selected()] is system
-                    and not self._fsr_blocks_filter(system)
-                    and (self.core_filter is None or self.core_filter[0] != system.folder)
-                ):
-                    self._allow_filter(CORE_FILTER_ON if on is True else "")
-
-            in_background(lambda: saved_cable_filter_on(system), done)
+            self._filter_task.run(
+                lambda: saved_cable_filter_on(system),
+                lambda on: self._allow_filter(CORE_FILTER_ON if on is True else ""),
+            )
 
     def _allow_filter(self, reason: str) -> None:
         _allow(self.filter_row, reason)
@@ -1740,9 +1846,22 @@ class Window(Adw.ApplicationWindow):
             if isinstance(result, Exception):
                 self.toast(str(result))
 
-        in_background(lambda: run_helper("guard", value), done)
+        self._guard_task.run(lambda: run_helper("guard", value), done)
 
     # --- Closing -------------------------------------------------------------
+
+    def _on_destroy(self, *_: object) -> None:
+        self._destroyed = True
+        for slot in (
+            self._filter_task,
+            self._sinks_task,
+            self._cheats_about,
+            self._library_task,
+            self._guard_task,
+        ):
+            slot.close()
+        self.session.close()
+        self._stop_stall_watch()
 
     def _close(self, _: object) -> bool:
         if not self.session.running:

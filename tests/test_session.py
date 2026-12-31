@@ -30,7 +30,7 @@ from tubeplay.games.systems import BY_FOLDER, SYSTEMS
 from tubeplay.play import lag, session
 from tubeplay.play.overlay import capture_area
 from tubeplay.play.retroarch import Launch, write_files
-from tubeplay.play.session import Session, SessionError, TvOutput
+from tubeplay.play.session import PreparedCore, Session, SessionError, TvOutput, stage_area
 
 MODE = make_mode(GameTiming(60, 240))
 
@@ -254,7 +254,7 @@ def test_a_game_is_refused_with_a_reason(home: Path, monkeypatch: pytest.MonkeyP
     current = Session(FakeOutput())
     disc = current.library.games(BY_FOLDER["nec_pcecd"])[0]
     message = current.prepare(disc, lambda _: None)
-    assert message is not None
+    assert isinstance(message, str)
     assert "syscard3.pce" in message
     cartridge = current.library.games(BY_FOLDER["nintendo_nes"])[0]
 
@@ -264,7 +264,7 @@ def test_a_game_is_refused_with_a_reason(home: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(current.cores, "install", fail)
     said: list[str] = []
     message = current.prepare(cartridge, said.append)
-    assert message is not None
+    assert isinstance(message, str)
     assert "no connection" in message
     assert said == ["Downloading the fceumm core..."]
     (home / "library/roms/nintendo_nes/a.nes").unlink()
@@ -437,7 +437,7 @@ def test_a_game_borrows_the_tv_or_says_why_not(
     current.start()
     game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
     told: list[str] = []
-    current.launch(game, [], lambda: False, told.append)
+    current.launch(PreparedCore(game), [], lambda: False, told.append)
     assert told == ([] if slow is None else [slow])
     assert home.exists()
     assert current.slow == slow
@@ -461,7 +461,7 @@ def test_a_dry_run_never_goes_to_the_desktop(monkeypatch: pytest.MonkeyPatch) ->
     current.start()
     game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
     with pytest.raises(SessionError, match="did not appear"):
-        current.launch(game, [], lambda: False, lambda _: None)
+        current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
     assert len(FakeGame.made) == 1
     assert not any(call.startswith("show") for call in output.calls)
 
@@ -477,7 +477,7 @@ def test_without_its_library_a_game_never_draws_directly(
     current = Session(output)
     current.start()
     game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
-    current.launch(game, [], lambda: False, lambda _: None)
+    current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
     assert "lend" not in output.calls
     assert [launch.lease for launch in FakeGame.made] == [None]
     assert "install.sh" in str(current.slow)
@@ -494,7 +494,7 @@ def test_the_player_can_turn_the_direct_way_off(
     current.start()
     told: list[str] = []
     game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
-    current.launch(game, [], lambda: False, told.append)
+    current.launch(PreparedCore(game), [], lambda: False, told.append)
     assert told == []
     assert home.exists()
     assert current.slow is None
@@ -510,7 +510,7 @@ def test_picture_settings_reach_a_running_game_once_they_settle(
     current = Session(FakeOutput())
     current.start()
     game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
-    current.launch(game, [], lambda: False, lambda _: None)
+    current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
     assert home.exists()
     for lines in (1, 2, 3):
         settings.save(replace(settings.load(), area=PictureArea(shift_y=lines)))
@@ -538,7 +538,7 @@ def test_a_filter_chosen_on_the_tv_reaches_the_running_game(
     current.choose_filter(nes, Filter.GENESIS_COMPOSITE)
     current.adjust()
     assert pictures == []  # No game runs.
-    current.launch(current.library.games(nes)[0], [], lambda: False, lambda _: None)
+    current.launch(PreparedCore(current.library.games(nes)[0]), [], lambda: False, lambda _: None)
     current.choose_filter(nes, Filter.NTSC_NOTCH_LOW)
     current.adjust()
     current.adjust()
@@ -571,7 +571,7 @@ def test_a_handheld_scaler_chosen_on_the_tv_reaches_the_running_game(
     current = Session(FakeOutput())
     current.start()
     gba = current.library.games(BY_FOLDER["nintendo_gba"])[0]
-    current.launch(gba, [], lambda: False, lambda _: None)
+    current.launch(PreparedCore(gba), [], lambda: False, lambda _: None)
     assert current.handheld_unscaled_reason(gba) == ""
     current.choose_scaler(Scaler.SHARP)
     current.adjust()
@@ -603,7 +603,7 @@ def test_a_game_gets_its_sound_when_the_tvs_output_is_back(
         current.audio.sink = "tv"
         monkeypatch.setattr(current.audio, "back", lambda: next(seen))
         game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
-        current.launch(game, [], lambda: False, lambda _: None)
+        current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
         running = current.game
         assert isinstance(running, FakeGame)
         assert running.launch.muted
@@ -627,7 +627,7 @@ def test_sound_on_the_pc_is_never_held_back(home: Path, monkeypatch: pytest.Monk
     current.start()
     monkeypatch.setattr(current.audio, "back", lambda: pytest.fail("a look at the TV"))
     game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
-    current.launch(game, [], lambda: False, lambda _: None)
+    current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
     current.adjust()
     assert isinstance(current.game, FakeGame)
     assert not current.game.launch.muted
@@ -905,7 +905,7 @@ def test_sound_goes_to_the_chosen_output_of_the_pc(
     current.start()
     assert bool(current.warnings) == warned
     game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
-    current.launch(game, [], lambda: False, lambda _: None)
+    current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
     assert FakeGame.made[-1].audio_device == used
     assert home.exists()
 
@@ -922,7 +922,7 @@ def test_a_game_starts_with_the_disc_it_was_closed_with(monkeypatch: pytest.Monk
     def play(drive: tuple[int, int] | None) -> int:
         """Play the game and close it with this drive. Return the disc it started with."""
         monkeypatch.setattr(FakeGame, "drive", drive)
-        current.launch(game, [], lambda: False, lambda _: None)
+        current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
         assert current.finish(game) is None
         return FakeGame.made[-1].disc
 
@@ -953,7 +953,7 @@ def test_a_game_starts_with_the_cheats_that_were_on(
     kept = cheats.record(current.library.states(game.system), game.name)
 
     def play() -> FakeGame:
-        current.launch(game, [], lambda: False, lambda _: None)
+        current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
         assert isinstance(current.game, FakeGame)
         return current.game
 
@@ -991,7 +991,7 @@ def test_a_game_starts_with_the_cheats_that_were_on(
     for log, fine in ((lacking, False), ("", True)):
         monkeypatch.setattr(FakeGame, "log", log)
         current.timings.pop(arcade.key, None)
-        current.launch(arcade, [], lambda: False, lambda _: None)
+        current.launch(PreparedCore(arcade), [], lambda: False, lambda _: None)
         problem = current.finish(arcade)
         assert (problem is None) == fine, problem
         assert fine or "a.bin" in str(problem)
@@ -1051,17 +1051,14 @@ def test_the_player_sets_the_tvs_volume_and_mutes_it(monkeypatch: pytest.MonkeyP
     assert (current.muted, heard[-1]) == (False, 0.6)
 
 
-@pytest.mark.usefixtures("home")
 def test_stage_overscan_inset_centers_within_picture_area() -> None:
-    from tubeplay.crt.picture import Area
     from tubeplay.play.stage import StageSpec
 
-    current = Session(FakeOutput())
     base = Area(0, 0, 2560, 240)
-    current.stage_spec = StageSpec(program=Path("/bin/true"), overscan=100)
-    assert current._stage_area(base) == base
-    current.stage_spec = StageSpec(program=Path("/bin/true"), overscan=90)
-    assert current._stage_area(base) == Area(128, 12, 2304, 216)
+    assert stage_area(base, StageSpec(program=Path("/bin/true"), overscan=100)) == base
+    assert stage_area(base, StageSpec(program=Path("/bin/true"), overscan=90)) == Area(
+        128, 12, 2304, 216
+    )
 
 
 @pytest.mark.usefixtures("home")

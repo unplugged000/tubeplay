@@ -47,9 +47,9 @@ session.start()  # Switches the TV on.
 try:
     game = session.library.find("<system folder>/<file name>")
     assert game is not None, "no such game"
-    problem = session.prepare(game, print)
-    assert problem is None, problem
-    session.launch(game, [], lambda: False, print)
+    ready = session.prepare(game, print)
+    assert not isinstance(ready, str), ready
+    session.launch(ready, [], lambda: False, print)
     end = time.monotonic() + 10
     while time.monotonic() < end:
         session.adjust()  # Unmutes sound and advances recomp/port startup.
