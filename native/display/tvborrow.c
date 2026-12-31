@@ -21,7 +21,10 @@
  *
  * SIGTERM, SIGINT and SIGHUP go on to the game. If it does not end soon after
  * that, it is killed. Never kill this program: that ends the loan in the wrong
- * order. It stays for as long as GNOME is off the screen. The exit code is the game's, or 128 and the signal's number.
+ * order. It stays for as long as GNOME is off the screen or does not answer. The
+ * exit code is the game's, or 128 and the signal's number.
+ *
+ * tests/native/test_tvborrow_orders.c tries every order of events on this file.
  */
 
 #define _GNU_SOURCE
@@ -46,9 +49,8 @@
 
 #include "drm-lease-v1.h"
 
-/* tubeplay waits longer than both together. See RetroArch.stop(). */
+/* tubeplay waits longer than this. See RetroArch.stop(). */
 #define QUIT_MS 3000   /* For the game to end after a signal. */
-#define ANSWER_MS 5000 /* For GNOME to answer. */
 #define RETURN_MS 2000 /* For GNOME to settle after it was off the screen. */
 #define WATCH_MS 100   /* How often to look whether GNOME is on the screen. */
 #define MAX_OFFERS 8
@@ -204,14 +206,13 @@ static void on_answer(void *data, struct wl_callback *callback, uint32_t serial)
 }
 static const struct wl_callback_listener answer_listener = { on_answer };
 
-/* Wait until GNOME has handled everything that we sent. Return whether it did. */
+/* Wait until GNOME has handled everything that we sent. Return false if it is gone. */
 static bool settle(void)
 {
    static bool answered;
    answered = false;
    wl_callback_add_listener(wl_display_sync(display), &answer_listener, &answered);
-   int64_t deadline = now_ms() + ANSWER_MS, left;
-   while (!answered && (left = deadline - now_ms()) > 0 && hear(-1, (int)left))
+   while (!answered && hear(-1, -1))
       ;
    return answered;
 }
@@ -281,28 +282,32 @@ static void restore_dithering(void)
  *
  * Normally GNOME is asked to end it while the file is still open. If GNOME was
  * off the screen, it has already tried that and failed, and another try would
- * crash it. So wait until it is back, close the file, and let it notice. */
+ * crash it. So wait until it is back, close the file, and let it notice.
+ *
+ * Leaving is a try, too: GNOME ends the loans of a program that disconnects. So
+ * nothing here gives up on GNOME while it runs. */
 static void give_back(void)
 {
    if (!display)
       return;
-   while (gnome_is_away() && hear(-1, WATCH_MS))
-      ;
-   int64_t deadline = now_ms() + RETURN_MS, left;
-   while (was_away && !offered_again && !lease_over && (left = deadline - now_ms()) > 0
-          && hear(-1, (int)left))
-      ;
-   if (!lease_over)
-      restore_dithering();
+   do
+   {
+      while (gnome_is_away())
+         if (!hear(-1, WATCH_MS))
+            return;
+      int64_t deadline = now_ms() + RETURN_MS, left;
+      while (was_away && !offered_again && !lease_over && (left = deadline - now_ms()) > 0
+             && hear(-1, (int)left))
+         ;
+      if (!lease_over)
+         restore_dithering();
+   } while (gnome_is_away()); /* All this took time, and the player can leave again. */
    if (!lease_over && (was_away || offered_again))
    {
       close(lease_fd);
       lease_fd = -1;
-      deadline = now_ms() + ANSWER_MS;
-      while (!lease_over && (left = deadline - now_ms()) > 0 && hear(-1, (int)left))
+      while (!lease_over && hear(-1, -1))
          ;
-      if (!lease_over)
-         return;
    }
    if (lease)
       wp_drm_lease_v1_destroy(lease);

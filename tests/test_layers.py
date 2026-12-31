@@ -125,6 +125,18 @@ def test_screens_use_canonical_background_tasks() -> None:
     )
 
 
+def test_nobody_saves_a_whole_copy_of_the_settings() -> None:
+    wrong = [
+        str(path.relative_to(PACKAGE))
+        for path in sorted(PACKAGE.rglob("*.py"))
+        if "settings.save(" in path.read_text()
+    ]
+    assert not wrong, (
+        "settings.save() undoes what the other program has just saved, because the PC app and "
+        "the session both write settings.json; use settings.save_changes(): " + ", ".join(wrong)
+    )
+
+
 def test_helper_uses_only_stdlib() -> None:
     source = (PACKAGE / "crt/helper.py").read_text()
     assert source.splitlines()[0] == "#!/usr/bin/python3 -I", (
@@ -164,16 +176,14 @@ def test_crt_safety_constants_match_across_python_and_c() -> None:
 def test_lease_shutdown_timeouts_nest() -> None:
     stage_quit_ms = _c_int(NATIVE / "stage/tvstage.c", "QUIT_MS")
     borrow_quit_ms = _c_int(NATIVE / "display/tvborrow.c", "QUIT_MS")
-    borrow_answer_ms = _c_int(NATIVE / "display/tvborrow.c", "ANSWER_MS")
     assert stage_quit_ms < borrow_quit_ms, (
         f"tvstage.c QUIT_MS ({stage_quit_ms}) must be less than tvborrow.c QUIT_MS "
         f"({borrow_quit_ms}) so tvstage kills a stuck game before tvborrow kills tvstage."
     )
-    total_borrow_s = (borrow_quit_ms + borrow_answer_ms) / 1000.0
-    assert total_borrow_s < retroarch.GIVE_BACK_SECONDS, (
-        f"tvborrow.c QUIT_MS+ANSWER_MS ({total_borrow_s:g}s) must be less than "
-        f"GIVE_BACK_SECONDS ({retroarch.GIVE_BACK_SECONDS:g}s) so tubeplay waits for GNOME "
-        "to confirm lease return before changing layouts (ADR 0005)."
+    assert borrow_quit_ms / 1000 < retroarch.GIVE_BACK_SECONDS, (
+        f"tvborrow.c QUIT_MS ({borrow_quit_ms}) must be less than GIVE_BACK_SECONDS "
+        f"({retroarch.GIVE_BACK_SECONDS:g}s) so tubeplay waits for GNOME to confirm that it "
+        "has the TV back before it changes the layout (ADR 0005)."
     )
 
 

@@ -719,6 +719,22 @@ def test_a_signal_chosen_on_the_tv_is_tried_before_it_is_kept(
     assert settings.load().signal == TvSignal(0, -3)
 
 
+@pytest.mark.usefixtures("home")
+def test_the_session_keeps_what_the_pc_app_has_just_saved() -> None:
+    """The PC app's message is still on its way when the player changes something."""
+    playing = Session(FakeOutput())
+    settings.save(replace(settings.load(), sharp=False))
+    playing.choose(volume=85)
+    assert playing.keep() is None
+    assert (settings.load().sharp, settings.load().volume) == (False, 85)
+    assert playing.settings == settings.load()
+    # A later save does not bring back an older choice of its own either.
+    settings.save(replace(settings.load(), volume=60))
+    playing.choose(rumble=40)
+    assert playing.keep() is None
+    assert (settings.load().volume, settings.load().rumble) == (60, 40)
+
+
 def test_moving_the_signal_never_removes_the_modes_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without the TV guard, that would let the dongle's PC modes through."""
     calls: list[str] = []

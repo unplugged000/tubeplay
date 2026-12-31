@@ -111,8 +111,8 @@ def test_a_scheme_shows_at_once_and_goes_again_unless_confirmed(browser: Browser
 def test_a_confirmed_scheme_is_saved_and_told_to_the_setup_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    told: list[dict[str, object]] = []
-    monkeypatch.setattr(tv, "report_settings", told.append)
+    told: list[Scheme] = []
+    monkeypatch.setattr(tv, "report_settings", lambda: told.append(kept[-1]))
     kept: list[Scheme] = []
     problem: list[str | None] = [None]
 
@@ -124,9 +124,9 @@ def test_a_confirmed_scheme_is_saved_and_told_to_the_setup_window(
     session: Any = SimpleNamespace(settings=Settings(), keep=keep)
     session.choose = lambda scheme: setattr(session, "settings", Settings(scheme=scheme))
     app = tv.TvApp.__new__(tv.TvApp)
-    app.session, app.volume_due = session, None
+    app.session = session
     assert app._choose_scheme(Scheme.N64) is None
-    assert (kept, told) == ([Scheme.N64], [{"scheme": "n64"}])
+    assert (kept, told) == ([Scheme.N64], [Scheme.N64])
     assert app._look() is PALETTES[Scheme.N64]
     problem[0] = "The disk is full"
     assert app._choose_scheme(Scheme.NES) == "The disk is full"

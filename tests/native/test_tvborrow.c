@@ -1,5 +1,6 @@
 /* Tests for native/display/tvborrow.c: dithering restore, DRM lease acquisition,
- * and mutter #5299 teardown ordering (normal vs VT-switch vs revoked vs timeout).
+ * and mutter #5299 teardown ordering (normal vs VT-switch vs revoked). For every other
+ * order of events, see test_tvborrow_orders.c.
  *
  * Includes the program's source with small stand-ins for DRM ioctl, Wayland
  * lease calls, poll, close, and the monotonic clock. Built with ASan + UBSan
@@ -561,30 +562,6 @@ static void test_give_back_after_vt_switch_closes_fd_first(void)
    CHECK(!strcmp(out, "returned\n"));
 }
 
-/* If GNOME never sends finished after closing fd on VT-switch return, wait out
- * RETURN_MS + ANSWER_MS, do not destroy the lease, and do not report "returned". */
-static void test_give_back_vt_switch_timeout_does_not_report_returned(void)
-{
-   reset_state();
-   borrow_default_tv();
-   away_polls = 1;
-   send_offered_again = false;
-   send_over_on_close = false;
-   int64_t start_ms = fake_now_ms;
-
-   give_back();
-
-   CHECK(was_away && !lease_over);
-   CHECK(fake_now_ms - start_ms >= RETURN_MS + ANSWER_MS);
-   CHECK(trace_count == 2);
-   CHECK(trace[0] == EV_RESTORE_DITHER);
-   CHECK(trace[1] == EV_CLOSE_FD);
-   CHECK(lease_fd == -1);
-   char out[64];
-   read_status_file(out, sizeof(out));
-   CHECK(out[0] == '\0');
-}
-
 /* When GNOME already revoked the lease during the game, skip dithering restore
  * and still destroy/settle/close cleanly. */
 static void test_give_back_already_revoked_skips_dithering(void)
@@ -692,7 +669,6 @@ int main(void)
    test_dithering_restore();
    test_give_back_normal_destroys_and_settles_before_close();
    test_give_back_after_vt_switch_closes_fd_first();
-   test_give_back_vt_switch_timeout_does_not_report_returned();
    test_give_back_already_revoked_skips_dithering();
    test_give_back_unconfirmed_settle_still_closes_fd();
    test_borrow_tv_offer_selection_and_limits();

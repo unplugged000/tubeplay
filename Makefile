@@ -78,11 +78,13 @@ build/tubeplay_test_libretro.so: native/libretro/testcore.c native/libretro/libr
 # Only here do warnings count as errors: another compiler may warn about
 # something new, and that must not stop an installation.
 check: all build/warnings build/test_tvlease build/test_tvoverlay build/test_tvframes \
-       build/test_tvborrow build/test_coreoptions build/test_tvwindow build/test_tvstage
+       build/test_tvborrow build/test_tvborrow_orders build/test_coreoptions \
+       build/test_tvwindow build/test_tvstage
 	./build/test_tvlease
 	./build/test_tvoverlay
 	./build/test_tvframes
 	./build/test_tvborrow
+	./build/test_tvborrow_orders
 	./build/test_coreoptions
 	./build/test_tvwindow
 	./build/test_tvstage
@@ -108,7 +110,7 @@ build/test_tvoverlay: tests/native/test_tvoverlay.c native/display/tvoverlay.c n
 	$(CC) -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-o $@ $<
 
-build/test_tvborrow: tests/native/test_tvborrow.c native/display/tvborrow.c build/drm-lease-v1.c build/drm-lease-v1.h
+build/test_tvborrow build/test_tvborrow_orders: build/%: tests/native/%.c native/display/tvborrow.c build/drm-lease-v1.c build/drm-lease-v1.h
 	$(CC) -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-Wl,--allow-shlib-undefined -o $@ $< build/drm-lease-v1.c -Ibuild $(DRM) -lwayland-client
 

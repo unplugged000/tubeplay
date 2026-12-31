@@ -402,7 +402,8 @@ class Session:
     """Start and stop the TV, and run games on it."""
 
     def __init__(self, output: Output | None = None) -> None:
-        self.settings = settings.load()
+        # `saved` is what the file had when this session last read or wrote it.
+        self.settings = self.saved = settings.load()
         self.library = Library(Path(self.settings.library).expanduser())
         self.cores = Cores()
         self.timings = records.load_timings()
@@ -445,7 +446,7 @@ class Session:
     def reload(self) -> None:
         """Apply the settings that do not need a new EDID."""
         before = self.settings.volume
-        self.settings = settings.load()
+        self.settings = self.saved = settings.load()
         # Whoever changes the volume wants to hear something.
         self.muted = self.muted and self.settings.volume == before
         self._sound()
@@ -521,9 +522,9 @@ class Session:
         return "Sound off" if self.muted else f"Volume {self.settings.volume}%"
 
     def keep(self) -> str | None:
-        """Save the settings as they are now. Return what went wrong, if anything."""
+        """Save what the player chose. Return what went wrong, if anything."""
         try:
-            settings.save(self.settings)
+            self.settings = self.saved = settings.save_changes(self.saved, self.settings)
         except OSError as error:
             return f"The setting could not be saved.\n\n{error}"
         return None

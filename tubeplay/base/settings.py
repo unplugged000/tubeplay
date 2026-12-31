@@ -243,3 +243,22 @@ def load(path: Path | None = None) -> Settings:
 
 def save(settings: Settings, path: Path | None = None) -> None:
     paths.write_atomic(path or paths.SETTINGS, json.dumps(asdict(settings), indent=2) + "\n")
+
+
+def _merged(old: Any, new: Any, now: Any) -> Any:
+    """Return `now` with what differs between `old` and `new`, entry by entry."""
+    if not (isinstance(old, dict) and isinstance(new, dict) and isinstance(now, dict)):
+        return now if new == old else new
+    entries = {name: _merged(old.get(name), new.get(name), now.get(name)) for name in now | new}
+    return {name: value for name, value in entries.items() if value is not None}
+
+
+def save_changes(before: Settings, after: Settings) -> Settings:
+    """Save what differs between the two. Return all settings as the file has them now.
+
+    The PC app and the session both save, and hear of each other's changes a moment
+    later. A whole copy would undo those. See tests/test_settings_orders.py.
+    """
+    merged = parse(_merged(asdict(before), asdict(after), asdict(load())))
+    save(merged)
+    return merged

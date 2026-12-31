@@ -241,11 +241,16 @@ def test_50_hz_games_have_a_signal_position_of_their_own(player: Player) -> None
     assert [rows[name].get_value() for name in ("x", "y")] == [9, 20]
 
 
+def change_on_the_tv(player: Player, **changes: Any) -> None:
+    """Do what the session does: save, and then say so."""
+    settings.save(replace(settings.load(), **changes))
+    player.lines.append({"settings": "changed"})
+
+
 def test_a_signal_placed_on_the_tv_reaches_the_window(player: Player) -> None:
     """The session has saved it. The window must not save its own older one later."""
     window = player.window
-    placed = {"signal": {"x": -18, "y": -4, "width": 97}, "signal_50": {"x": 3, "y": 20}}
-    player.lines.append({"state": "browsing", "settings": placed})
+    change_on_the_tv(player, signal=TvSignal(-18, -4, 97), signal_50=TvSignal(3, 20))
     window._start_or_stop()
     player.until(lambda: window.settings.signal == TvSignal(-18, -4, 97))
     rows = window.signal_rows
@@ -260,9 +265,17 @@ def test_a_signal_placed_on_the_tv_reaches_the_window(player: Player) -> None:
     assert settings.load().signal_50 == TvSignal(3, 20)
 
 
+def test_the_window_keeps_what_the_session_has_just_saved(player: Player) -> None:
+    """The session's message is still on its way when somebody uses the window."""
+    window = player.window
+    settings.save(replace(settings.load(), volume=85))
+    window._update(replace(window.settings, sharp=False))
+    assert (settings.load().volume, settings.load().sharp) == (85, False)
+
+
 def test_a_filter_chosen_on_the_tv_shows_in_the_window(player: Player) -> None:
     window = player.window
-    player.lines.append({"settings": {"filters": {"sega_smd": "genesis-composite"}}})
+    change_on_the_tv(player, filters={"sega_smd": Filter.GENESIS_COMPOSITE})
     window._start_or_stop()
     player.until(lambda: window.settings.filters == {"sega_smd": Filter.GENESIS_COMPOSITE})
     # The page shows the Mega Drive's filter when it opens.
@@ -279,7 +292,7 @@ def test_a_handheld_scaler_chosen_on_the_tv_shows_in_the_window(
     window._update(replace(window.settings, gba_picture=settings.Handheld.FULL))
     choose(window, "nintendo_gba")
     assert len(pending) == 1  # Background cable-filter check queued while still on Box.
-    player.lines.append({"settings": {"handheld_scaler": "fsr"}})
+    change_on_the_tv(player, handheld_scaler=settings.Scaler.FSR)
     window._start_or_stop()
     player.until(lambda: window.settings.handheld_scaler is settings.Scaler.FSR)
     assert window.scaler_row.get_selected() == list(settings.Scaler).index(settings.Scaler.FSR)
@@ -296,7 +309,7 @@ def test_a_handheld_scaler_chosen_on_the_tv_shows_in_the_window(
 def test_a_color_scheme_chosen_on_the_tv_stays_chosen(player: Player) -> None:
     """The window has no row for it, and must not save its own older one later."""
     window = player.window
-    player.lines.append({"settings": {"scheme": "mega-drive"}})
+    change_on_the_tv(player, scheme=settings.Scheme.MEGA_DRIVE)
     window._start_or_stop()
     player.until(lambda: window.settings.scheme is settings.Scheme.MEGA_DRIVE)
     window._update(replace(window.settings, sharp=False))
@@ -733,7 +746,7 @@ def test_a_volume_set_on_the_tv_reaches_the_window(player: Player) -> None:
     window = player.window
     assert window.volume.get_value() == 100
     # Only the setting, without a state: the session goes on with what it did.
-    player.lines.append({"settings": {"volume": 85}})
+    change_on_the_tv(player, volume=85)
     window._start_or_stop()
     player.until(lambda: window.settings.volume == 85)
     assert window.volume.get_value() == 85

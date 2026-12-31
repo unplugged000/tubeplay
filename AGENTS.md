@@ -8,6 +8,9 @@ tubeplay works inside out of them.
 - Why a part works as it does: [docs/design.md](docs/design.md) and [docs/adr](docs/adr).
 - Before changing a refresh rate, a CRT mode, the sound settings or
   `native/display/tvlease.c`, or when a game stutters: [docs/timing.md](docs/timing.md).
+- Before changing how two programs talk or share a file, such as
+  `native/display/tvborrow.c` or `settings.json`:
+  [When programs depend on each other](docs/development.md#when-programs-depend-on-each-other).
 - Notes for one machine: `AGENTS.local.md`, which git ignores. Read it when it exists.
 
 ## Mutation testing

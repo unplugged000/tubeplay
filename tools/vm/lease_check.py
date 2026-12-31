@@ -66,6 +66,7 @@ ENDINGS = {
     "text console without a game": 1,
     "text console": 1,
     "text console as the game stops": 1,
+    "text console twice as the game stops": 1,
     # Slow, and only with --only.
     "text console for a long time": 0,
 }
@@ -252,6 +253,13 @@ class Player:
             case "text console as the game stops":
                 root("chvt 3")
                 threading.Timer(1, lambda: root("chvt 2")).start()
+                time.sleep(0.2)
+                game.stop()
+            case "text console twice as the game stops":
+                root("chvt 3")
+                # GNOME is back for a moment only, too short to offer the TV again.
+                visit = "sleep 0.5; chvt 2; sleep 0.2; chvt 3; sleep 10; chvt 2"
+                threading.Thread(target=root, args=(visit,)).start()
                 time.sleep(0.2)
                 game.stop()
             case "text console for a long time":

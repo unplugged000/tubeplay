@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -807,7 +807,8 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, application: Adw.Application) -> None:
         super().__init__(application=application, title="tubeplay", default_width=640)
         self.set_default_size(640, 760)
-        self.settings = settings.load()
+        # `saved` is what the file had when the window last read or wrote it.
+        self.settings = self.saved = settings.load()
         self.store = Store.load()
         self._destroyed = False
         self._filter_task = _Latest()
@@ -908,12 +909,12 @@ class Window(Adw.ApplicationWindow):
             return
         self.settings = changed
         self._sync_stall_watch()
-        settings.save(changed)
+        self.settings = self.saved = settings.save_changes(self.saved, changed)
         self.session.send("reload")
 
-    def _adopt(self, changed: dict[str, Any]) -> None:
+    def _adopt(self) -> None:
         """Take over what the player changed on the TV. The session has saved it."""
-        self.settings = settings.parse(asdict(self.settings) | changed)
+        self.settings = self.saved = settings.load()
         self._show_signal()
         self._show_filter()
         self._show_scaler()
@@ -1231,9 +1232,8 @@ class Window(Adw.ApplicationWindow):
                 self.destroy()
                 return
             self.button.set_sensitive(True)
-        changed = status.get("settings")
-        if isinstance(changed, dict):
-            self._adopt(changed)
+        if "settings" in status:
+            self._adopt()
         if "state" in status:  # Otherwise the session goes on with what it does.
             self._show_status(status)
 

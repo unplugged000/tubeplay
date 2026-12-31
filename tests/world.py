@@ -79,7 +79,7 @@ class World:
     windows: int = 0
     reports: list[dict[str, object]] = field(default_factory=list)
     # Settings that the session saved by itself, and the volumes the TV's sound got.
-    told: list[dict[str, object]] = field(default_factory=list)
+    told: list[settings.Settings] = field(default_factory=list)
     volumes: list[float] = field(default_factory=list)
     commands: list[str] = field(default_factory=list)
     script: list[Action | Callable[[], None]] = field(default_factory=list)
@@ -535,7 +535,8 @@ def evening(
     monkeypatch.setattr(
         tv, "report", lambda state, **details: world.reports.append({"state": state, **details})
     )
-    monkeypatch.setattr(tv, "report_settings", world.told.append)
+    # The PC app reads the file when it hears of this.
+    monkeypatch.setattr(tv, "report_settings", lambda: world.told.append(settings.load()))
     before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
     try:
         tv.run_session(follow=True)

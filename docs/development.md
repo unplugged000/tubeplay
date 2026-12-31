@@ -58,7 +58,7 @@ on modified hotspot files listed under `[tool.mutmut].only_mutate` in
 prints a reminder whenever those files change.
 `make` builds the native parts.
 
-Five kinds of test look for what types and linters cannot see:
+Six kinds of test look for what types and linters cannot see:
 
 - `tests/test_layers.py` enforces module layer boundaries, canonical UI background
   tasks, root helper stdlib isolation, and cross-language constant/ABI contracts.
@@ -70,6 +70,9 @@ Five kinds of test look for what types and linters cannot see:
   new call to another program or to GNOME needs a stand-in in `tests/world.py`.
 - `tests/test_window.py` runs the real PC app on a display that nobody
   sees. A slow call on the window's thread or an error in a callback fails it.
+- `tests/native/test_tvborrow_orders.c` and `tests/test_settings_orders.py` try every
+  order of events between programs, on the real code: the end of a loan of the TV, and
+  the two writers of `settings.json`. A failure prints the order that caused it.
 - `tests/native/` tests the C code with ASan/UBSan in `make check`: `test_tvlease.c`
   (mode selection, frame timing, and randomized steady/stress traces), `test_tvframes.c`
   (recomp frame sharing), `test_tvoverlay.c` (in-game menu overlay and screenshot
@@ -78,6 +81,20 @@ Five kinds of test look for what types and linters cannot see:
   length limits, 60-frame disc swaps, and fast-forward), `test_tvwindow.c` (Wayland
   varargs parsing, fullscreen lock, and presentation feedback logging), and `test_tvstage.c`
   (area parsing, frame hashing, overlay header state, and `SCM_RIGHTS` socket passing).
+
+### When programs depend on each other
+
+A test of one program passes while the two together fail. So when a change adds a
+message, a timeout or a file that two programs share, add it to one of the tests that
+try every order, or write another one like them:
+
+- The program under test is the real code. Only the other side is a stand-in.
+- The stand-in follows the other side's source, and a message can arrive late.
+- What is right comes from what the player did, and not from what the code made of it.
+- Bring an old bug back once, and see the test fail.
+
+The stand-in for GNOME can become outdated. After an update of mutter, run
+`tools/vm/lease_check.py`, which asks the real one.
 
 ## See a change while tubeplay runs
 

@@ -26,17 +26,30 @@ its file is still open, and waits for the answer. Only then does tubeplay change
 the layout:
 
 - `tvborrow` runs in its own process group and is never killed by tubeplay;
-  normal-path timeout nesting (`tvstage.c QUIT_MS < tvborrow.c QUIT_MS` and
-  `tvborrow.c QUIT_MS + ANSWER_MS < GIVE_BACK_SECONDS`) and this isolation are
-  enforced in `tests/test_tvborrow.py` and `tests/test_layers.py`.
+  normal-path timeout nesting (`tvstage.c QUIT_MS < tvborrow.c QUIT_MS <
+  GIVE_BACK_SECONDS`) and this isolation are enforced in
+  `tests/test_tvborrow.py` and `tests/test_layers.py`.
 - If `tvborrow` was killed anyway (no confirmation), tubeplay waits two
   seconds before changing the layout.
 - When GNOME leaves the screen during a loan (VT switch or user switch),
   it tries to end the loan and fails. Asking it once more would crash it, so
   `tvborrow` waits until GNOME is back, closes the file, and lets GNOME
-  notice on its own.
+  notice on its own. It looks for GNOME again just before it acts, because the
+  player can leave again while it waits.
+- `tvborrow` stays until GNOME is done with the loan, however long that takes. A
+  program that leaves makes GNOME try to end its loan. tubeplay itself goes on
+  after `GIVE_BACK_SECONDS`.
 - RetroArch can take its video driver down and up again during a game without
   losing the loan, because `tvborrow` holds it.
+
+`tests/native/test_tvborrow_orders.c` tries the orders of these events on the real
+`tvborrow.c`, with a stand-in for GNOME that follows mutter's source. The player
+leaves up to three times there. It leaves out two orders that still crash GNOME,
+because `tvborrow` cannot see them:
+
+- The player leaves in the instant between `tvborrow`'s request and GNOME reading it.
+- The player leaves and is back before `tvborrow` looks again. It looks every
+  `WATCH_MS`, which is 0.1 seconds. A longer time would make this order likelier.
 
 `tools/vm/lease_check.py` tests this in a virtual machine with the same GNOME:
 
@@ -48,6 +61,9 @@ the layout:
 - With `tvborrow`, it survived every kind of ending, with and without a delay.
   Attempts failed only at a text console, and when `tvborrow` was killed. There
   was never a second one.
+- The first `tvborrow` looked for GNOME only once, and left after five seconds. It
+  crashed GNOME when a game ended at a text console and the player came back for a
+  moment only (`text console twice as the game stops`).
 
 Not tested there: the NVIDIA driver with a real loan, RetroArch itself with a
 real loan, and suspending the computer during a game.

@@ -503,50 +503,32 @@ class Sound:
         return None
 
 
-def test_a_volume_chosen_on_the_tv_is_saved_once_it_stands(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    now = [100.0]
-    told: list[dict[str, object]] = []
-    monkeypatch.setattr(tv, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    monkeypatch.setattr(tv, "report_settings", told.append)
-    app = tv.TvApp.__new__(tv.TvApp)
+def test_a_volume_chosen_on_the_tv_is_saved(monkeypatch: pytest.MonkeyPatch) -> None:
+    told: list[int] = []
     sound = Sound()
-    app.session, app.volume_due = sound, None  # type: ignore[assignment]
+    monkeypatch.setattr(tv, "report_settings", lambda: told.append(sound.kept[-1]))
+    app = tv.TvApp.__new__(tv.TvApp)
+    app.session = sound  # type: ignore[assignment]
     louder, quieter = Change(Setting.VOLUME, 1), Change(Setting.VOLUME, -1)
     assert app._values() == {Setting.VOLUME: "100%", Setting.SOUND: "On"}
     app._change(Change(Setting.VOLUME, 0))  # The button that confirms changes no volume.
-    assert app.volume_due is None
+    assert sound.kept == []
     app._change(louder)
-    now[0] += 0.5
-    app._keep_volume()
     app._change(louder)
     assert app._values()[Setting.VOLUME] == "110%"
-    now[0] += 0.9
-    app._keep_volume()
-    assert sound.kept == []  # The player is still at it.
-    now[0] += 0.2
-    app._keep_volume()
-    app._keep_volume()
-    assert sound.kept == [110]
-    assert told == [{"volume": 110}]
+    assert sound.kept == told == [105, 110]
     # Sound that is off is no setting, and a volume at its end has not changed.
     for step in (0, 1):
         app._change(Change(Setting.SOUND, step))
         assert app._values()[Setting.SOUND] == ("On" if step else "Off")
     sound.settings.volume = 150
     app._change(louder)
-    assert app.volume_due is None
-    # A game starts, or the session ends: saved at once.
-    app._change(quieter)
-    app._keep_volume(now=True)
-    assert sound.kept == [110, 145]
-    # A volume that cannot be saved is not reported, and not tried again.
+    assert sound.kept == told == [105, 110]
+    # A volume that cannot be saved still sounds, and the PC app does not hear of it.
     sound.full = True
     app._change(quieter)
-    app._keep_volume(now=True)
-    app._keep_volume(now=True)
-    assert (sound.kept, len(told)) == ([110, 145], 2)
+    assert app._values()[Setting.VOLUME] == "145%"
+    assert sound.kept == told == [105, 110]
     # With the sound on the PC, the Audio list has nothing to show.
     sound.audio.sink = None
     assert app._values() == {}

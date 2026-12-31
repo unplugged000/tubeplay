@@ -162,7 +162,7 @@ def make_app(tmp_path: Path, clock: Clock, steps: list[Step]) -> tv.TvApp:
     app.still = False
     app.commands = SimpleNamespace(read=list)  # type: ignore[assignment]
     app.windowed, app.pattern, app.stopping = True, False, False
-    app.pattern_slow, app.tuner, app.volume_due = False, None, None
+    app.pattern_slow, app.tuner = False, None
     app.standing, app.standing_since, app.slid = (), 0.0, 0
     app.menu_standing, app.menu_standing_since, app.menu_slid = (), 0.0, ()
     app.library_stamp, app.next_library_look = (), float("inf")
@@ -455,8 +455,8 @@ def test_tubeplays_settings_change_from_the_menu_of_a_game(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = make_app(tmp_path, Clock(), [])
-    told: list[dict[str, object]] = []
-    monkeypatch.setattr(tv, "report_settings", told.append)
+    told: list[Settings] = []
+    monkeypatch.setattr(tv, "report_settings", lambda: told.append(app.session.settings))
     core_filter = [False]
 
     def choose(system: System, chosen: Filter) -> None:
@@ -506,14 +506,14 @@ def test_tubeplays_settings_change_from_the_menu_of_a_game(
     for name in ("Off", "NTSC Notch + Low"):
         change("filter", -1)
         assert menu.settings[0].value == name
-    assert told[0] == {"filters": {"nintendo_snes": "snes-composite"}}
+    assert told[0].filters == {"nintendo_snes": "snes-composite"}
     change("volume", 1)
     assert menu.settings[1].value == "105%"
-    assert app.volume_due is not None  # Saved once the player leaves it alone.
-    # The rumble is saved at once, and ends at none and at all of it.
+    assert told[-1].volume == 105
+    # The rumble ends at none and at all of it.
     change("rumble", -1)
     assert menu.settings[3].value == "40%"
-    assert told[-1] == {"rumble": 40}
+    assert told[-1].rumble == 40
     for _ in range(9):
         change("rumble", -1)
     assert menu.settings[3].value == "Off"
@@ -538,7 +538,7 @@ def test_tubeplays_settings_change_from_the_menu_of_a_game(
     ):
         change("scaler", step)
         assert menu.settings[1].value == name
-        assert told[-1] == {"handheld_scaler": key}
+        assert told[-1].handheld_scaler == key
         assert menu.settings[0].fixed is (key == "fsr")
     app.session.settings = replace(app.session.settings, gba_picture=settings.Handheld.ORIGINAL)
     assert shown()[1] == ("Scaling", "-", True)

@@ -7,7 +7,6 @@ running, and a last word for the PC app. See world.py.
 import signal
 import sys
 from pathlib import Path
-from unittest.mock import ANY
 
 import pytest
 
@@ -44,8 +43,7 @@ def test_a_good_evening(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not world.calibrating
     states = [report["state"] for report in world.reports]
     game = ["starting game", "playing", "browsing"]
-    # The last news from the game list is the signal that the player kept on the TV.
-    assert states == ["starting", "browsing", *game * 3, "browsing", "stopped"]
+    assert states == ["starting", "browsing", *game * 3, "stopped"]
     assert [game.launch.lease is not None for game in world.games] == [True, False, False]
     # Each started without sound, and got it once the TV's output was there.
     assert all(game.launch.muted and not game.muted for game in world.games)
@@ -65,12 +63,11 @@ def test_a_good_evening(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert tried.h_front < kept.h_front
     assert back == kept
     assert settings.load().signal == TvSignal(-19, -4)
-    told = [report["settings"] for report in world.reports if "settings" in report]
-    assert told == [{"signal": {"x": -19, "y": -4, "width": 100}, "signal_50": ANY}]
+    assert world.told[-1].signal == TvSignal(-19, -4)
     # Before the first game, the player made the TV louder with the controller,
-    # and switched the sound off and on. The volume was saved when the game began.
+    # and switched the sound off and on. Only the volume is a setting.
     assert world.volumes[:4] == [1.0, 1.05, 0.0, 1.05]
-    assert world.told == [{"volume": 105}]
+    assert [read.volume for read in world.told] == [105, 105]
     assert settings.load().volume == 105
     assert world.volumes[-1] == 0.4  # What the sound card had before the session.
 
