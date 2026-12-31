@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -733,6 +734,30 @@ def test_the_session_keeps_what_the_pc_app_has_just_saved() -> None:
     playing.choose(rumble=40)
     assert playing.keep() is None
     assert (settings.load().volume, settings.load().rumble) == (60, 40)
+
+
+@pytest.mark.usefixtures("home")
+@pytest.mark.xfail(
+    reason="Reading and replacing settings.json takes a millisecond, and has no lock. If "
+    "anybody ever loses a setting to that: flock a file beside it in save_changes()."
+)
+def test_two_programs_can_save_in_the_same_millisecond(monkeypatch: pytest.MonkeyPatch) -> None:
+    before, load = settings.load(), settings.load
+    other = threading.Thread(
+        target=lambda: settings.save_changes(before, replace(before, volume=85))
+    )
+
+    def slow_load() -> Settings:
+        now = load()
+        if threading.current_thread() is not other:
+            other.start()
+            other.join(0.5)  # With a lock, it waits for its turn.
+        return now
+
+    monkeypatch.setattr(settings, "load", slow_load)
+    settings.save_changes(before, replace(before, sharp=False))
+    other.join()
+    assert (load().volume, load().sharp) == (85, False)
 
 
 def test_moving_the_signal_never_removes_the_modes_first(monkeypatch: pytest.MonkeyPatch) -> None:

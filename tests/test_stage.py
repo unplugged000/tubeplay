@@ -217,6 +217,16 @@ def test_a_slow_game_says_how_to_leave(start: Start) -> None:
     assert game.curtain() == stage.VERY_SLOW
 
 
+@pytest.mark.xfail(
+    reason="The World Is Not Enough compiles for tens of seconds at its first start, and the "
+    "TV can say that something may be wrong. To do: a longer SLOW_SECONDS for a first start."
+)
+def test_a_long_first_start_does_not_look_like_a_fault(start: Start) -> None:
+    game = start(replace(recomp_for(b""), made="made.bin"))
+    later(game, stage.SLOW_SECONDS + 1)
+    assert game.curtain() == stage.FIRST_START
+
+
 def test_the_steps_come_in_turn_and_not_during_a_pause(start: Start, out: Path) -> None:
     steps = (Step(1.0, "key Return"), Step(2.0, "click 1,2"))
     game = start(replace(recomp_for(b""), steps=steps))
@@ -414,6 +424,20 @@ def test_a_state_is_the_games_quick_save(start: Start, out: Path, tmp_path: Path
     assert lines_of(out / "commands", 7) == [
         *("start", "pause", "resume", "hold F5", "pause", "resume", "hold F9"),
     ]
+
+
+@pytest.mark.xfail(
+    reason="The first state removes a quick save that the player made in the game's window on "
+    "the PC. To do: put it aside in save_state(), and back afterwards."
+)
+def test_the_players_own_quick_save_survives(start: Start, tmp_path: Path) -> None:
+    game = start(replace(recomp_for(b""), quick_save=QUICK))
+    quick = tmp_path / "data/states/quick.save"
+    quick.parent.mkdir()
+    quick.write_text("the player's own")
+    game.pause()
+    assert game.save_state(tmp_path / "slot")
+    assert quick.exists() and quick.read_text() == "the player's own"
 
 
 def test_a_state_is_complete_when_it_grows_no_more(

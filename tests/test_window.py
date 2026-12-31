@@ -831,9 +831,8 @@ def test_portmaster_stale_refresh_cannot_clobber_install_or_closed_dialog(
     }
     paths.PORTMASTER.mkdir(parents=True, exist_ok=True)
     (paths.PORTMASTER / "catalog.json").write_text(json.dumps(catalog))
-    dialog = setup.PortMasterDialog(
-        Path(window.settings.library), window._show_library, window.toast
-    )
+    # The window's own count of the games would be one more job to dispatch, now and then.
+    dialog = setup.PortMasterDialog(Path(window.settings.library), lambda: None, window.toast)
     dialog.present(window)
     player.until(lambda: dialog.status.get_label() == "2 of 2 x86_64 ports")
 

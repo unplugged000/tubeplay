@@ -51,6 +51,15 @@ def test_a_changed_file_is_refused(tmp_path: Path, server: dict[str, bytes]) -> 
     assert installed.verify("a")
 
 
+@pytest.mark.xfail(
+    reason="The message sends the player to the settings, and none of them updates a core. To "
+    "do: a button in the PC app that calls Cores.install() with update=True."
+)
+def test_the_player_can_take_a_core_that_changed_on_the_server() -> None:
+    package = Path(cores.__file__).parent.parent
+    assert any("update=True" in path.read_text() for path in package.rglob("*.py"))
+
+
 def test_damaged_downloads(tmp_path: Path, server: dict[str, bytes]) -> None:
     url = cores.CORE_URL.format(name="a")
     for bad in (b"not a zip", archive(b_libretro__so=b"x")):

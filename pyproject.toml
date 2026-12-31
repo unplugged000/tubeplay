@@ -41,6 +41,10 @@ files = ["tubeplay", "tools", "tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# A known limit is a test of what we would like, marked xfail with what to do about it.
+# It is listed after each run, and fails once the limit is gone.
+xfail_strict = true
+addopts = "-rfEx"
 
 [tool.mutmut]
 source_paths = ["tubeplay"]

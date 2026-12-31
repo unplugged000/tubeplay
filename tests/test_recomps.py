@@ -449,6 +449,22 @@ def test_the_newer_save_file_wins_and_the_older_one_stays(server: Server, tmp_pa
     assert sorted(path.name for path in data.iterdir()) == ["a.eep", "slots"]
 
 
+@pytest.mark.xfail(
+    reason="A save that is deleted in one place comes back from the other. To do: note in "
+    "share_files() which files both places had, and take one that is gone as deleted."
+)
+@pytest.mark.parametrize("place", ["game", "library"])
+def test_a_deleted_save_file_stays_deleted(server: Server, tmp_path: Path, place: str) -> None:
+    assert server
+    recomp = replace(recomp_for(b""), save_files=("a.eep",))
+    data, library = recomps.data_folder(recomp), tmp_path / "library"
+    write_at(data / "a.eep", "a save", 100)
+    recomps.share_files(recomp, library)
+    ((data if place == "game" else library) / "a.eep").unlink()
+    recomps.share_files(recomp, library)
+    assert not (data / "a.eep").exists()
+
+
 def test_an_arcade_game_gets_its_own_sets_only(tmp_path: Path) -> None:
     recomp = replace(recomp_for(b""), sets=("scud", "scudplus"))
     data, folder = tmp_path / "data", tmp_path / "roms"

@@ -24,7 +24,8 @@
  * order. It stays for as long as GNOME is off the screen or does not answer. The
  * exit code is the game's, or 128 and the signal's number.
  *
- * tests/native/test_tvborrow_orders.c tries every order of events on this file.
+ * tests/native/test_tvborrow_orders.c tries every order of events on this file, and
+ * lists the ones that still crash GNOME.
  */
 
 #define _GNU_SOURCE

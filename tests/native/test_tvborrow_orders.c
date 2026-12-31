@@ -1,8 +1,8 @@
 /* Every order of events at the end of a loan, tried on the real tvborrow.c.
  *
- * test_tvborrow.c plays the orders that somebody thought of. This plays all but the
- * two in can_happen(), which tvborrow cannot see: wherever tvborrow calls the system,
- * everything that can happen meanwhile happens in one run or another. When GNOME would
+ * test_tvborrow.c plays the orders that somebody thought of. This plays all of
+ * them: wherever tvborrow calls the system, everything that can happen meanwhile
+ * happens in one run or another. When GNOME would
  * abort, it prints the order. A run ends early where an earlier one has been in the
  * same situation.
  *
@@ -132,7 +132,21 @@ static int64_t clock_ms;
 static const struct wl_callback_listener *answer_to;
 static void *answer_data;
 static jmp_buf over;
-enum end { DONE, WAITS, BEEN_HERE };
+enum end { DONE, WAITS, BEEN_HERE, ABORTS };
+
+/* Known limits: orders that still make GNOME abort. They are left out, and then each is
+ * let in, and has to abort. When one no longer does, this test fails: delete it here.
+ *
+ * To do: close the file first after every game, as after a visit to a console. That
+ * survives every order here. But each game would then end with the kernel's message in
+ * place of GNOME's answer, and leave GNOME a hold too many (mark_revoked() gives none
+ * back). So it needs a try on a real TV. */
+enum limit { NONE, LEAVES_BEFORE_THE_REQUEST_IS_READ, BACK_BEFORE_A_LOOK, LIMITS };
+static const char *limits[LIMITS] = {
+   [LEAVES_BEFORE_THE_REQUEST_IS_READ] = "leaves before GNOME has read tvborrow's request",
+   [BACK_BEFORE_A_LOOK] = "is away for less than WATCH_MS",
+};
+static enum limit let_in;
 
 /* Each try to end the loan gives up one hold, even when it fails. */
 static void gnome_tries(int times)
@@ -147,15 +161,18 @@ static void gnome_tries(int times)
    }
    else
       holds -= times;
+   if (holds <= 0 && let_in)
+      longjmp(over, ABORTS);
    CHECK(holds > 0 && "GNOME survives");
 }
+
+static uint64_t seen[1 << 16];
+static int seen_count;
 
 /* Return whether a run has been here before: the same facts, at the same place in
  * tvborrow.c. The clock is not among them, because only an end of a wait moves it. */
 static bool been_here(void)
 {
-   static uint64_t seen[1 << 16];
-   static int count;
    void *place[16] = { 0 };
    backtrace(place, 16);
    int waiting = 0;
@@ -174,7 +191,7 @@ static bool been_here(void)
    for (; seen[slot]; slot = (slot + 1) % (1 << 16))
       if (seen[slot] == hash)
          return true;
-   CHECK(++count < 1 << 15);
+   CHECK(++seen_count < 1 << 15);
    seen[slot] = hash;
    return false;
 }
@@ -205,11 +222,12 @@ static bool can_happen(enum event event)
       case HANG_UP: return !connected && resource;
       case SCREENS: return news_first < news_last;
       case LAYOUT: return giving_back && lent; /* The session does not wait forever. */
-      /* Left out: the player leaves in the instant in which GNOME has yet to read the
-       * request. */
-      case LEAVE: return master && leaves < SWITCHES && !(asked_to_end && known);
-      /* Left out: the player is back before tvborrow's next look, WATCH_MS later. */
-      case RETURN: return !master && (was_away || lease_over || !connected);
+      case LEAVE:
+         return master && leaves < SWITCHES
+                && (let_in == LEAVES_BEFORE_THE_REQUEST_IS_READ || !(asked_to_end && known));
+      case RETURN:
+         return !master
+                && (let_in == BACK_BEFORE_A_LOOK || was_away || lease_over || !connected);
       default: return false;
    }
 }
@@ -417,31 +435,39 @@ static void start(void)
    at = told = 0;
 }
 
-int main(void)
+/* Return how many orders there are, or 0 when GNOME aborts in one that was let in. */
+static int try_every_order(enum limit limit)
 {
    static int runs, confirmed, failed_tries, waits;
+   runs = confirmed = failed_tries = waits = length = seen_count = 0;
+   memset(seen, 0, sizeof(seen));
+   let_in = limit;
    do
    {
       start();
-      int end = setjmp(over);
-      if (end == DONE)
+      switch ((enum end)setjmp(over))
       {
-         wait_for_game(1, -1);
-         giving_back = true;
-         give_back();
-         /* The end of the program closes what is still open. */
-         if (lease_fd >= 0)
-            fake_close(lease_fd);
-         if (connected)
-            fake_disconnect(NULL);
-         while (something_happens(false))
-            ;
-         confirmed += returned;
-      }
-      else if (end == WAITS)
-      {
-         CHECK(leaves > 0 && "tvborrow only waits for good when the player left");
-         waits++;
+         case DONE:
+            wait_for_game(1, -1);
+            giving_back = true;
+            give_back();
+            /* The end of the program closes what is still open. */
+            if (lease_fd >= 0)
+               fake_close(lease_fd);
+            if (connected)
+               fake_disconnect(NULL);
+            while (something_happens(false))
+               ;
+            confirmed += returned;
+            break;
+         case WAITS:
+            CHECK(leaves > 0 && "tvborrow only waits for good when the player left");
+            waits++;
+            break;
+         case ABORTS:
+            return 0;
+         case BEEN_HERE:
+            break;
       }
       failed_tries += holds == 1 && known;
       runs++;
@@ -449,6 +475,21 @@ int main(void)
    /* Otherwise the events above no longer reach the parts that matter. */
    at = told = 0;
    CHECK(confirmed && failed_tries && waits);
-   printf("tvborrow: GNOME survives all %d orders of events\n", runs);
+   return runs;
+}
+
+int main(void)
+{
+   printf("tvborrow: GNOME survives all %d orders of events\n", try_every_order(NONE));
+   for (enum limit limit = NONE + 1; limit < LIMITS; limit++)
+   {
+      if (try_every_order(limit))
+      {
+         fprintf(stderr, "GNOME now survives when the player %s.\n"
+                 "Good: delete that limit from %s.\n", limits[limit], __FILE__);
+         return 1;
+      }
+      printf("tvborrow: known limit: GNOME aborts when the player %s\n", limits[limit]);
+   }
    return 0;
 }

@@ -627,10 +627,11 @@ static double rng_unit(uint64_t *state)
  * bounded lead/extra, and hold_back safety. */
 static void test_clock_invariants_across_random_traces(void)
 {
-   int steady_checked = 0;
+   int steady_checked = 0, storms_at_75 = 0;
 
-   for (uint64_t trial = 0; trial < 80; trial++)
+   for (uint64_t run = 0; run <= 80; run++)
    {
+      uint64_t trial = run < 80 ? run : 256; /* That one has the known limit below. */
       uint64_t rng = 0x9e3779b97f4a7c15ULL ^ ((trial + 1) * 0xbf58476d1ce4e5b9ULL);
       start();
       bool steady_trial = trial < 20;
@@ -757,14 +758,11 @@ static void test_clock_invariants_across_random_traces(void)
          show(1 + frame % 3);
       }
 
-      /* Without large raster shifts, small drifts must not trigger repeated move storms.
-       * 75 Hz monitors stall reports up to 13.3 ms (just under WIDEST_ARC = 14 ms), so under
-       * heavy frame work find_refresh() can lock slightly late on 64 noisy reports and then
-       * trip find_moved_refresh() repeatedly when an un-delayed report arrives >2 ms early.
-       * A future fix in tvlease.c (requiring a tighter/better-settled lock or separating
-       * early lock refinement from true raster shifts) needs real-CRT verification alongside
-       * a 75 Hz desktop monitor per docs/timing.md. */
-      if (shift_frame == 0 && monitor != 75.0)
+      /* Without a large shift of the raster, a small drift must not move the clock
+       * again and again. Known limit: beside a 75 Hz monitor it does. */
+      if (shift_frame == 0 && monitor == 75.0)
+         storms_at_75 += pace.moved > 2;
+      else if (shift_frame == 0)
       {
          if (pace.moved > 2)
          {
@@ -797,6 +795,19 @@ static void test_clock_invariants_across_random_traces(void)
       }
    }
    CHECK(steady_checked == 20);
+   /* Reports come up to 13.3 ms late there, just under WIDEST_ARC, so find_refresh() can
+    * settle a little late, and find_moved_refresh() then corrects it each time that a
+    * report comes in time.
+    *
+    * To do: ask for a tighter arc before the clock counts as steady, or tell a first
+    * correction from a move. Then try it on a real TV beside a 75 Hz monitor. */
+   if (!storms_at_75)
+   {
+      fprintf(stderr, "The clock now stays in place beside a 75 Hz monitor.\n"
+                      "Good: delete that limit from %s.\n", __FILE__);
+      exit(1);
+   }
+   printf("known limit: beside a 75 Hz monitor the clock moves again and again\n");
    deadline = 0;
    monitor_phase = 0;
 }
