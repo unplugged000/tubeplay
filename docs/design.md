@@ -237,9 +237,8 @@ What keeps it low:
 4. The game's process goes before others (`tubeplay/play/priority.py`), and the
    graphics card keeps its clocks up (`tubeplay/play/awake.py`).
 
-Result on the TV on 22 December 2026: a median of 13.4 ms, and 95% under 21.0 ms.
-Through the desktop it was 29.8 ms with RetroArch's automatic frame delay (39.2 ms
-without it; see [ADR 0005](adr/0005-games-borrow-the-tv-from-gnome.md)).
+Real-TV input lag measurements (direct DRM lease vs desktop) are recorded in
+[ADR 0005](adr/0005-games-borrow-the-tv-from-gnome.md).
 
 ### Why Python
 
@@ -250,18 +249,14 @@ The TV browser draws a list of text at 240 lines.
 
 ## Rules
 
-- Every game line maps to exactly one TV line. A game with fewer lines than
-  the CRT mode is centered with black bars. The exceptions are 480-line
-  games, vertical arcade games, handheld full screen, and games that exceed the
-  TV limits. All four use the shader in [Vertical scaling](#vertical-scaling).
-- The picture's width follows the system's original aspect ratio inside the
-  picture area, except in the stretched handheld picture.
+- Every game line maps 1:1 to a TV line (centered with black bars when shorter),
+  except the four cases handled by the shader in [Vertical scaling](#vertical-scaling).
+  Width follows the system's original aspect ratio inside the picture area,
+  except in the stretched handheld picture.
 - The picture area is one setting for all games. It moves and resizes the
   picture inside the CRT mode and does not change the signal timing.
 - A game added during a session whose timing is new uses the nearest CRT mode
   until the next Start.
-- Favorites and Recents are stored in tubeplay's own data folder, not in the
-  Library.
 - A patch file beside a game, with the game's name, is applied by RetroArch as
   the game loads: `.ips`, `.bps`, `.ups` or `.xdelta`, then the same with 1 to
   9. RetroArch looks beside the file it loads, so tubeplay copies the patches
@@ -269,8 +264,6 @@ The TV browser draws a list of text at 240 lines.
   patch has the name of its game, not of the zip. RetroArch patches only a
   game that it reads itself: cartridge cores let RetroArch apply patches, while
   the arcade and disc cores read their own files.
-- tubeplay uses its own RetroArch configuration and leaves
-  `~/.config/retroarch` alone.
 - Controllers use RetroArch's automatic profiles until the player maps them.
   The mapping screen asks for each button in turn, by position, and includes
   Home. A button the controller lacks can be skipped. One mapping serves both
@@ -290,11 +283,6 @@ The TV browser draws a list of text at 240 lines.
   reach, and it refuses every M3U file: its loader never reports success for
   one. So a PC Engine CD game with several discs cannot be played from an M3U
   file. Each disc works as a game of its own.
-- The administrator helper is installed once and then runs without a
-  password. It is owned by root, uses only Python's standard library, and
-  runs in Python's isolated mode. It only loads or removes an EDID and
-  switches the TV output, only for the configured output, and it refuses an
-  EDID that contains any mode outside the 15 kHz line-rate window.
 - If tubeplay crashes during a session, the output stays in a CRT mode. The
   next launch cleans up, and the TV guard switches the output off at the next
   boot.

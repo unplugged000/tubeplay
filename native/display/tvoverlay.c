@@ -27,40 +27,13 @@
 #include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
 
-#define EXPORT __attribute__((visibility("default")))
+#include "tvoverlay.h"
 
-#define OVERLAY_MAGIC 0x54504F56u /* "TPOV" */
-#define OVERLAY_W 320u
-#define OVERLAY_H 240u
-#define CAPTURE_W 160u
-#define CAPTURE_H 120u
-#define MENU_BYTES (OVERLAY_W * OVERLAY_H * 4u)
-#define CAPTURE_BYTES (CAPTURE_W * CAPTURE_H * 4u)
+#define EXPORT __attribute__((visibility("default")))
 
 #define MAX_SWAP_IMAGES 8
 #define SLOT_COUNT 4
 #define MAX_WAITS 8
-
-struct overlay_shm
-{
-   uint32_t magic;
-   uint32_t visible;
-   uint32_t generation;
-   uint32_t menu_x;
-   uint32_t menu_y;
-   uint32_t menu_w;
-   uint32_t menu_h;
-   uint32_t capture_req;
-   uint32_t capture_gen;
-   uint32_t capture_x;
-   uint32_t capture_y;
-   uint32_t capture_w;
-   uint32_t capture_h;
-   uint32_t core_frames;
-   uint32_t reserved[2];
-   uint8_t menu_pixels[MENU_BYTES];
-   uint8_t capture_pixels[CAPTURE_BYTES];
-};
 
 static struct overlay_shm *shm;
 

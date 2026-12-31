@@ -18,7 +18,9 @@ The commands, the code map and the tests. For why a part works as it does, see
 
 `tubeplay/` has one folder for each part. A part imports only from itself and from the rows
 below its own, and `crt`, `input` and `games` do not import each other.
-`tests/test_layers.py` checks that.
+`tests/test_layers.py` enforces those boundaries along with cross-language contracts
+(helper stdlib isolation, 15 kHz limits, lease shutdown timeouts, overlay shared-memory
+ABI, shader parameters, and `docs/games.md` sync).
 
 | Part | What it is | Files |
 | --- | --- | --- |
@@ -36,7 +38,7 @@ and the arcade database.
 
 | Part | What it is | Files |
 | --- | --- | --- |
-| `display/` | Drawing on the TV | `tvborrow.c` (borrows the TV from GNOME), `tvlease.c` (draws on it), `tvoverlay.c` (in-game menu and screenshots), `tvwindow.c` (places windows), see [ADR 0005](adr/0005-games-borrow-the-tv-from-gnome.md) and [ADR 0007](adr/0007-tubeplay-in-game-menu.md) |
+| `display/` | Drawing on the TV | `tvborrow.c` (borrows the TV from GNOME), `tvlease.c` (draws on it), `tvoverlay.c` and `tvoverlay.h` (in-game menu, screenshots, and shared-memory ABI), `tvwindow.c` (places windows), see [ADR 0005](adr/0005-games-borrow-the-tv-from-gnome.md) and [ADR 0007](adr/0007-tubeplay-in-game-menu.md) |
 | `stage/` | Running a recomp or a port out of sight | `tvstage.c` (a private screen, and the way to the TV), `tvframes.c` (takes the pictures out of the game), `tvapart.c` and `tvxf86vm.c` (for single games), see [ADR 0008](adr/0008-recomps-on-a-stage-of-their-own.md) |
 | `libretro/` | RetroArch's cores | `coreoptions.c` (stands between RetroArch and a core), `testcore.c` (a core for tests and for input lag) |
 
@@ -56,8 +58,12 @@ on modified hotspot files listed under `[tool.mutmut].only_mutate` in
 prints a reminder whenever those files change.
 `make` builds the native parts.
 
-Three kinds of test look for what types and linters cannot see:
+Five kinds of test look for what types and linters cannot see:
 
+- `tests/test_layers.py` enforces module layer boundaries, canonical UI background
+  tasks, root helper stdlib isolation, and cross-language constant/ABI contracts.
+- `tests/test_properties.py` runs deterministic Hypothesis property and stateful
+  checks on CRT safety, scaling/filter invariants, and pure UI/option state machines.
 - `tests/test_faults.py` runs a whole session again and again, and lets one step
   fail each time: the helper, GNOME, the sound, the disk, the game, Stop, a
   signal, the TV's cable. The TV must end switched off, with no game running. A
@@ -65,10 +71,10 @@ Three kinds of test look for what types and linters cannot see:
 - `tests/test_window.py` runs the real PC app on a display that nobody
   sees. A slow call on the window's thread or an error in a callback fails it.
 - `tests/native/` tests the C code with memory checks: `test_tvlease.c` (mode
-  selection and frame timing with a stand-in for the kernel), `test_tvframes.c`
-  (recomp frame sharing with stand-ins for Vulkan and the stage), `test_tvoverlay.c`
-  (in-game menu overlay and screenshot capture), and `test_tvborrow.c` (DRM lease
-  handover and teardown).
+  selection, frame timing, and randomized steady/stress traces with a stand-in for
+  the kernel), `test_tvframes.c` (recomp frame sharing with stand-ins for Vulkan
+  and the stage), `test_tvoverlay.c` (in-game menu overlay and screenshot capture),
+  and `test_tvborrow.c` (DRM lease handover and teardown).
 
 ## See a change while tubeplay runs
 

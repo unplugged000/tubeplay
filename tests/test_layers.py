@@ -1,9 +1,20 @@
-"""Architectural boundaries enforced by AST. docs/development.md explains the parts."""
+"""Architectural boundaries and cross-language contracts. docs/development.md explains the parts."""
 
 import ast
+import re
+import sys
 from pathlib import Path
 
-PACKAGE = Path(__file__).parent.parent / "tubeplay"
+from tubeplay.base import paths, timing
+from tubeplay.base.settings import Filter, Scaler
+from tubeplay.crt import edid, helper, picture
+from tubeplay.games import recomps
+from tubeplay.games.systems import SYSTEMS
+from tubeplay.play import overlay, retroarch
+
+ROOT = Path(__file__).parent.parent
+PACKAGE = ROOT / "tubeplay"
+NATIVE = ROOT / "native"
 # From the lowest up. A part imports from itself and from the lines above its own.
 LAYERS = (("base",), ("crt", "input", "games"), ("play",), ("screens",))
 MAY_IMPORT = {
@@ -15,6 +26,39 @@ ALLOWED_SCREEN_ASYNC = {
     ("screens/setup.py", "_dispatch"),
     ("screens/tv.py", "TvApp._prepare"),
 }
+
+
+def _c_number(path: Path, name: str) -> float:
+    text = path.read_text()
+    match = re.search(
+        rf"^#define\s+{re.escape(name)}\s+(0x[0-9a-fA-F]+|\d+(?:\.\d+)?)[uU]?\b", text, re.M
+    )
+    assert match is not None, f"missing #define {name} in {path.relative_to(ROOT)}"
+    raw = match.group(1)
+    return float(int(raw, 16)) if raw.startswith("0x") else float(raw)
+
+
+def _c_int(path: Path, name: str) -> int:
+    return int(_c_number(path, name))
+
+
+def _overlay_header_offsets(path: Path) -> tuple[dict[str, int], int]:
+    """Return byte offsets of uint32_t fields in OVERLAY_HEADER_FIELDS and total bytes."""
+    text = path.read_text()
+    match = re.search(r"#define\s+OVERLAY_HEADER_FIELDS\s*\\\n((?:.*\\\n)*.*)", text)
+    assert match is not None, f"missing OVERLAY_HEADER_FIELDS in {path.relative_to(ROOT)}"
+    offsets: dict[str, int] = {}
+    offset = 0
+    for line in match.group(1).splitlines():
+        cleaned = re.sub(r"/\*.*?\*/|//.*", "", line).rstrip("\\").strip()
+        if not cleaned:
+            continue
+        field = re.fullmatch(r"uint32_t\s+(\w+)(?:\[(\d+)\])?;", cleaned)
+        assert field is not None, f"unexpected overlay header field in {path.name}: {cleaned}"
+        count = int(field.group(2)) if field.group(2) else 1
+        offsets[field.group(1)] = offset
+        offset += 4 * count
+    return offsets, offset
 
 
 def imported_parts(path: Path) -> set[str]:
@@ -78,4 +122,189 @@ def test_screens_use_canonical_background_tasks() -> None:
         "Raw threading.Thread / GLib.idle_add in tubeplay/screens/ risks stale callbacks and "
         "updates after close; use _Latest, _Serial, or _dispatch in setup.py for the PC app, or "
         "allowlist non-GTK helpers in ALLOWED_SCREEN_ASYNC:\n" + "\n".join(wrong)
+    )
+
+
+def test_helper_uses_only_stdlib() -> None:
+    source = (PACKAGE / "crt/helper.py").read_text()
+    assert source.splitlines()[0] == "#!/usr/bin/python3 -I", (
+        "tubeplay/crt/helper.py runs as root and must keep #!/usr/bin/python3 -I (isolated mode) "
+        "so user site-packages and PYTHONPATH cannot inject code."
+    )
+    imported: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                imported.add("<relative>")
+            elif node.module:
+                imported.add(node.module.split(".")[0])
+    non_stdlib = sorted(imported - sys.stdlib_module_names)
+    assert not non_stdlib, (
+        "tubeplay/crt/helper.py is installed standalone at /usr/local/libexec/tubeplay-helper "
+        f"under python3 -I; non-stdlib imports fail after install: {', '.join(non_stdlib)}"
+    )
+
+
+def test_crt_safety_constants_match_across_python_and_c() -> None:
+    tvlease = NATIVE / "display/tvlease.c"
+    c_window = (_c_number(tvlease, "LINE_RATE_MIN"), _c_number(tvlease, "LINE_RATE_MAX"))
+    assert timing.H_FREQ_WINDOW == helper.H_FREQ_WINDOW == c_window, (
+        "15 kHz CRT safety window diverged across timing.py, helper.py, and tvlease.c "
+        f"({timing.H_FREQ_WINDOW} vs {helper.H_FREQ_WINDOW} vs {c_window}); all three must agree "
+        "so planned modes pass the root helper and Vulkan lease layer."
+    )
+    assert (edid.BLOCK, edid.BLOCK * edid.MAX_BLOCKS) == (helper.BLOCK, helper.MAX_EDID), (
+        "EDID block/size limits diverged between edid.py and helper.py; helper.py rejects any "
+        "EDID larger than MAX_EDID."
+    )
+
+
+def test_lease_shutdown_timeouts_nest() -> None:
+    stage_quit_ms = _c_int(NATIVE / "stage/tvstage.c", "QUIT_MS")
+    borrow_quit_ms = _c_int(NATIVE / "display/tvborrow.c", "QUIT_MS")
+    borrow_answer_ms = _c_int(NATIVE / "display/tvborrow.c", "ANSWER_MS")
+    assert stage_quit_ms < borrow_quit_ms, (
+        f"tvstage.c QUIT_MS ({stage_quit_ms}) must be less than tvborrow.c QUIT_MS "
+        f"({borrow_quit_ms}) so tvstage kills a stuck game before tvborrow kills tvstage."
+    )
+    total_borrow_s = (borrow_quit_ms + borrow_answer_ms) / 1000.0
+    assert total_borrow_s < retroarch.GIVE_BACK_SECONDS, (
+        f"tvborrow.c QUIT_MS+ANSWER_MS ({total_borrow_s:g}s) must be less than "
+        f"GIVE_BACK_SECONDS ({retroarch.GIVE_BACK_SECONDS:g}s) so tubeplay waits for GNOME "
+        "to confirm lease return before changing layouts (ADR 0005)."
+    )
+
+
+def test_overlay_shm_abi_matches_c() -> None:
+    header = NATIVE / "display/tvoverlay.h"
+    header_text = header.read_text()
+    for rel in ("display/tvoverlay.c", "libretro/coreoptions.c", "stage/tvstage.c"):
+        src = (NATIVE / rel).read_text()
+        assert re.search(r'^#include\s+"(?:\.\./display/)?tvoverlay\.h"', src, re.M), (
+            f"native/{rel} must include native/display/tvoverlay.h instead of duplicating "
+            "the overlay shared-memory ABI."
+        )
+        assert not re.search(r"^#define\s+OVERLAY_MAGIC\b", src, re.M), (
+            f"native/{rel} redefines OVERLAY_MAGIC; keep the ABI single-sourced in tvoverlay.h."
+        )
+
+    assert _c_int(header, "OVERLAY_MAGIC") == overlay.MAGIC, (
+        "Overlay shared-memory MAGIC drifted between overlay.py and tvoverlay.h."
+    )
+    c_dims = (
+        _c_int(header, "OVERLAY_W"),
+        _c_int(header, "OVERLAY_H"),
+        _c_int(header, "CAPTURE_W"),
+        _c_int(header, "CAPTURE_H"),
+    )
+    assert c_dims == (
+        overlay.OVERLAY_W,
+        overlay.OVERLAY_H,
+        overlay.CAPTURE_W,
+        overlay.CAPTURE_H,
+    ), "Overlay/capture pixel dimensions drifted between overlay.py and tvoverlay.h."
+
+    offsets, c_header_bytes = _overlay_header_offsets(header)
+    assert overlay.HEADER_SIZE == c_header_bytes == _c_int(header, "OVERLAY_HEADER_BYTES"), (
+        "Overlay shared-memory header size drifted between overlay.py and tvoverlay.h; "
+        "mismatched sizes shift the RGBA pixel buffers."
+    )
+    expected_offsets = {
+        "magic": 0,
+        "visible": overlay._VISIBLE,
+        "generation": overlay._GENERATION,
+        "menu_x": overlay._MENU_RECT,
+        "capture_req": overlay._CAPTURE_REQ,
+        "capture_gen": overlay._CAPTURE_GEN,
+        "capture_x": overlay._CAPTURE_RECT,
+        "core_frames": overlay._CORE_FRAMES,
+        "options_gen": overlay._OPTIONS_GEN,
+        "disc_wanted": overlay._DISC_WANTED,
+    }
+    for field, py_offset in expected_offsets.items():
+        assert offsets.get(field) == py_offset, (
+            f"tvoverlay.h field {field} is at byte {offsets.get(field)}, "
+            f"but overlay.py expects byte {py_offset}."
+        )
+    shm_match = re.search(r"struct\s+overlay_shm\s*\{(.*?)\};", header_text, re.S)
+    assert shm_match is not None, "missing struct overlay_shm in tvoverlay.h"
+    tail = [
+        re.sub(r"/\*.*?\*/|//.*", "", line).strip()
+        for line in shm_match.group(1).splitlines()
+        if line.strip()
+    ]
+    assert tail == [
+        "OVERLAY_HEADER_FIELDS",
+        "uint8_t menu_pixels[MENU_BYTES];",
+        "uint8_t capture_pixels[CAPTURE_BYTES];",
+    ], (
+        "struct overlay_shm pixel buffers drifted from overlay.py's HEADER_SIZE / "
+        "MENU_BYTES / CAPTURE_BYTES layout."
+    )
+
+
+def test_crt_shader_parameters_match_python(tmp_path: Path) -> None:
+    crt_text = (paths.DATA_FILES / "crt.slang").read_text()
+    filter_text = (paths.DATA_FILES / "filter.slang").read_text()
+    shader_params = set(re.findall(r"^#pragma\s+parameter\s+(\w+)\b", crt_text, re.M)) | set(
+        re.findall(r"^#pragma\s+parameter\s+(\w+)\b", filter_text, re.M)
+    )
+    launch = retroarch.Launch(
+        core=tmp_path / "core.so",
+        content=None,
+        mode=timing.make_mode(timing.GameTiming(60, 240)),
+        area=picture.Area(0, 0, 2560, 240),
+        picture=picture.Picture(lines=213, filter=Filter.SNES_COMPOSITE, scaler=Scaler.SHARP),
+        monitor=0,
+        saves=tmp_path,
+        states=tmp_path,
+        bios=tmp_path,
+    )
+    preset = retroarch.write_preset(launch, tmp_path).read_text()
+    match = re.search(r'^parameters = "([^"]+)"$', preset, re.M)
+    assert match is not None, "retroarch.write_preset() produced no parameters line"
+    py_params = set(match.group(1).split(";"))
+    assert shader_params == py_params, (
+        "Shader #pragma parameters and retroarch.write_preset() diverged "
+        f"(only in shaders: {sorted(shader_params - py_params)}, "
+        f"only in Python: {sorted(py_params - shader_params)}); "
+        "RetroArch silently ignores unknown parameter names."
+    )
+    tall_match = re.search(r"^const\s+float\s+TALL\s*=\s*(\d+)\.0;", crt_text, re.M)
+    assert tall_match is not None, "missing const float TALL in crt.slang"
+    tall = int(tall_match.group(1))
+    assert timing.progressive_lines(tall) == tall and timing.progressive_lines(tall + 1) < tall, (
+        f"crt.slang TALL={tall} disagrees with timing.progressive_lines() line-blending threshold."
+    )
+
+
+def test_games_doc_lists_all_systems_and_recomp_folders() -> None:
+    doc = (ROOT / "docs/games.md").read_text()
+    missing_folders = [
+        f"roms/{system.folder}" for system in SYSTEMS if f"`roms/{system.folder}`" not in doc
+    ]
+    missing_bios = [
+        f"{system.folder}: {Path(bios).name}"
+        for system in SYSTEMS
+        for bios in system.bios
+        if Path(bios).name not in doc
+    ]
+    missing_recomps = sorted(
+        {
+            f"roms/{folder}"
+            for recomp in recomps.RECOMPS
+            for folder in recomp.original.folders
+            if f"`roms/{folder}`" not in doc
+        }
+    )
+    problems = [
+        *(f"system folder {item}" for item in missing_folders),
+        *(f"BIOS {item}" for item in missing_bios),
+        *(f"recomp original folder {item}" for item in missing_recomps),
+    ]
+    assert not problems, (
+        "docs/games.md is missing entries defined in systems.py or recomps.py "
+        "(update docs/games.md so players know where files go): " + ", ".join(problems)
     )

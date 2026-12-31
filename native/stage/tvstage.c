@@ -78,6 +78,7 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR
 #include <vulkan/vulkan.h>
 
+#include "../display/tvoverlay.h"
 #include "tvstage.h"
 #include "tvstage-shaders.h"
 #include "xdg-shell.h"
@@ -814,11 +815,9 @@ static void write_shot(const char *path)
 
 /* --- The in-game menu ------------------------------------------------------- */
 
-/* The start of struct overlay_shm in native/display/tvoverlay.c, which draws the menu when
+/* Shared header from native/display/tvoverlay.h, which draws the menu when
  * this program shows a picture. Here it only matters whether one is needed. */
-static const uint32_t *overlay;
-enum { MAGIC = 0, VISIBLE = 1, GENERATION = 2, CAPTURE_WANTED = 7, CAPTURE_DONE = 8 };
-#define OVERLAY_MAGIC 0x54504F56U
+static const struct overlay_header *overlay;
 
 static void open_overlay(void)
 {
@@ -827,19 +826,19 @@ static void open_overlay(void)
    if (file < 0)
       return;
    struct stat info;
-   if (fstat(file, &info) || !S_ISREG(info.st_mode) || info.st_size < 64)
+   if (fstat(file, &info) || !S_ISREG(info.st_mode) || (size_t)info.st_size < sizeof(*overlay))
    {
       close(file);
       return;
    }
-   void *shared = mmap(NULL, 64, PROT_READ, MAP_SHARED, file, 0);
+   void *shared = mmap(NULL, sizeof(*overlay), PROT_READ, MAP_SHARED, file, 0);
    close(file);
    if (shared == MAP_FAILED)
       return;
-   const uint32_t *header = shared;
-   if (__atomic_load_n(&header[MAGIC], __ATOMIC_ACQUIRE) != OVERLAY_MAGIC)
+   const struct overlay_header *header = shared;
+   if (__atomic_load_n(&header->magic, __ATOMIC_ACQUIRE) != OVERLAY_MAGIC)
    {
-      munmap(shared, 64);
+      munmap(shared, sizeof(*overlay));
       return;
    }
    overlay = header;
@@ -851,7 +850,7 @@ static void open_overlay(void)
  * menu it would then hold the game back less, which costs input lag. */
 static bool in_menu(void)
 {
-   return paused && overlay && __atomic_load_n(&overlay[VISIBLE], __ATOMIC_ACQUIRE);
+   return paused && overlay && __atomic_load_n(&overlay->visible, __ATOMIC_ACQUIRE);
 }
 
 /* Return whether the TV has to be drawn although the game has nothing new. */
@@ -860,11 +859,11 @@ static bool menu_waits(void)
    static uint32_t was_visible, was_generation;
    if (!overlay)
       return false;
-   uint32_t visible = __atomic_load_n(&overlay[VISIBLE], __ATOMIC_ACQUIRE);
-   uint32_t generation = __atomic_load_n(&overlay[GENERATION], __ATOMIC_ACQUIRE);
+   uint32_t visible = __atomic_load_n(&overlay->visible, __ATOMIC_ACQUIRE);
+   uint32_t generation = __atomic_load_n(&overlay->generation, __ATOMIC_ACQUIRE);
    /* tubeplay asks for a copy of the picture only for the menu. */
-   bool copy = paused && __atomic_load_n(&overlay[CAPTURE_WANTED], __ATOMIC_ACQUIRE)
-                            != __atomic_load_n(&overlay[CAPTURE_DONE], __ATOMIC_ACQUIRE);
+   bool copy = paused && __atomic_load_n(&overlay->capture_req, __ATOMIC_ACQUIRE)
+                            != __atomic_load_n(&overlay->capture_gen, __ATOMIC_ACQUIRE);
    bool waits = in_menu() || copy || visible != was_visible
                 || (visible && generation != was_generation);
    was_visible = visible;

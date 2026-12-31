@@ -352,7 +352,11 @@ def test_what_differs_on_the_pc_is_written_for_the_tv_as_well() -> None:
 
     for recomp in recomps.RECOMPS:
         for file in recomp.files:
-            assert names(file.on_pc) <= names(file.always), recomp.key
+            missing = sorted(names(file.on_pc) - names(file.always))
+            assert not missing, (
+                f"{recomp.key} ({file.name}): on_pc keys {missing} must also appear in always "
+                "so TV launches reset them after PC settings close."
+            )
 
 
 def test_a_damaged_settings_file_is_written_again(tmp_path: Path) -> None:

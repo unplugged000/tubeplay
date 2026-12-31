@@ -37,8 +37,9 @@ EDID-only rule below and rejects every interlaced mode.
 - No 480i. 480-line games are blended to 240 lines by a shader.
 - At most 91 CRT modes at once. When a Library needs more, the closest
   timings share a mode.
-- Loading the EDID needs administrator rights. The helper accepts only an
-  EDID in which every mode has a 15 kHz line rate, and only for the
-  configured TV output.
+- Loading the EDID needs administrator rights via the standalone, root-owned,
+  passwordless, stdlib-only helper (`tubeplay/crt/helper.py`, `python3 -I`),
+  which enforces the 15 kHz line-rate window for the configured output
+  (`tests/test_layers.py`, `tests/test_helper.py`, `tests/test_properties.py`).
 - Confirmed on the real TV on 22 December 2026: the driver accepts the modes,
   and the EDID can be loaded and removed without a restart.

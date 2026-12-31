@@ -68,11 +68,11 @@ easy to live in, and takes the finished pictures away from it:
   the menu leaves them out.
 - **No fast-forward and no core options.** They belong to libretro. gopher64 has options all
   the same: tubeplay writes the player's choices into its settings before each start.
-- **Releases are pinned.** tubeplay downloads one version of each game from the
-  project's own release page, and compares it with a SHA-256 in the source. An
-  adapter knows the settings and the launcher of that version only.
-- **No game data comes with it.** The player's own copy in the Library is checked
-  by its hash and converted when the recomp wants another form.
+- **Pinned releases and player-supplied originals:** each adapter pins one
+  GitHub release by SHA-256 (matching the settings and launcher steps it knows)
+  and verifies the player's own copy from the Library without shipping game
+  data; adapter completeness and `on_pc <= always` reset rules are checked by
+  `tests/test_recomps.py`.
 
 ## Considered options
 

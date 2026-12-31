@@ -74,17 +74,13 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../display/tvoverlay.h"
 #include "libretro.h"
 
-#define OVERLAY_MAGIC 0x54504F56u
-#define CORE_FRAMES_OFFSET 13 /* uint32_t index in struct overlay_shm. */
-#define OPTIONS_GEN_OFFSET 14 /* Bumped by tubeplay when live choices change. */
-#define DISC_WANTED_OFFSET 15 /* The disc to put in, plus one. tubeplay sets it. */
 #define TRAY_FRAMES 60 /* A game may only notice a tray that stays open a while. */
 #define FAST_PORTS 8 /* Controllers that can hold the buttons for fast-forward. */
-#define OVERLAY_HEADER_BYTES 64
 
-static uint32_t *overlay_header;
+static struct overlay_header *overlay_header;
 static uint32_t seen_options_gen;
 
 static void open_overlay_header(void)
@@ -96,16 +92,16 @@ static void open_overlay_header(void)
    if (fd < 0)
       return;
    struct stat st;
-   if (fstat(fd, &st) == 0 && st.st_size >= OVERLAY_HEADER_BYTES)
+   if (fstat(fd, &st) == 0 && (size_t)st.st_size >= sizeof(*overlay_header))
    {
-      void *mapped = mmap(NULL, OVERLAY_HEADER_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      void *mapped = mmap(NULL, sizeof(*overlay_header), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
       if (mapped != MAP_FAILED)
       {
-         uint32_t *hdr = mapped;
-         if (hdr[0] == OVERLAY_MAGIC)
+         struct overlay_header *hdr = mapped;
+         if (hdr->magic == OVERLAY_MAGIC)
             overlay_header = hdr;
          else
-            munmap(mapped, OVERLAY_HEADER_BYTES);
+            munmap(mapped, sizeof(*overlay_header));
       }
    }
    close(fd);
@@ -782,7 +778,7 @@ static void follow_cheats(void)
 {
    if (!overlay_header)
       return;
-   uint32_t gen = __atomic_load_n(&overlay_header[OPTIONS_GEN_OFFSET], __ATOMIC_ACQUIRE);
+   uint32_t gen = __atomic_load_n(&overlay_header->options_gen, __ATOMIC_ACQUIRE);
    if (gen == seen_cheats_gen)
       return;
    seen_cheats_gen = gen;
@@ -836,7 +832,7 @@ static void follow_drive(void)
 {
    uint32_t wanted = 0;
    if (overlay_header)
-      wanted = __atomic_exchange_n(&overlay_header[DISC_WANTED_OFFSET], 0, __ATOMIC_ACQ_REL);
+      wanted = __atomic_exchange_n(&overlay_header->disc_wanted, 0, __ATOMIC_ACQ_REL);
    if (!drive.set_eject_state || !drive.set_image_index || !drive.get_num_images)
       return;
    if (wanted && wanted - 1 < drive.get_num_images())
@@ -873,7 +869,7 @@ static bool on_environment(unsigned command, void *data)
          bool *changed = data;
          if (overlay_header && getenv("TUBEPLAY_LIVE_CHOICES"))
          {
-            uint32_t gen = __atomic_load_n(&overlay_header[OPTIONS_GEN_OFFSET], __ATOMIC_ACQUIRE);
+            uint32_t gen = __atomic_load_n(&overlay_header->options_gen, __ATOMIC_ACQUIRE);
             if (gen != seen_options_gen)
             {
                seen_options_gen = gen;
@@ -947,7 +943,7 @@ __attribute__((constructor)) static void open_core(void)
    read_entries(getenv("TUBEPLAY_CORE_OPTIONS"));
    open_overlay_header();
    if (overlay_header)
-      seen_options_gen = __atomic_load_n(&overlay_header[OPTIONS_GEN_OFFSET], __ATOMIC_ACQUIRE);
+      seen_options_gen = __atomic_load_n(&overlay_header->options_gen, __ATOMIC_ACQUIRE);
    seen_cheats_gen = seen_options_gen;
    read_live_choices();
 }
@@ -960,7 +956,7 @@ __attribute__((destructor)) static void close_core(void)
       core_log = NULL;
    }
    if (overlay_header)
-      munmap(overlay_header, OVERLAY_HEADER_BYTES);
+      munmap(overlay_header, sizeof(*overlay_header));
    if (core.library)
       dlclose(core.library);
 }
@@ -1012,7 +1008,7 @@ void retro_reset(void) { core.reset(); }
 void retro_run(void)
 {
    if (overlay_header)
-      __atomic_fetch_add(&overlay_header[CORE_FRAMES_OFFSET], 1, __ATOMIC_RELAXED);
+      __atomic_fetch_add(&overlay_header->core_frames, 1, __ATOMIC_RELAXED);
    follow_drive();
    follow_cheats();
    run_core();

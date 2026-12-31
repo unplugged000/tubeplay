@@ -23,18 +23,20 @@ second attempt, and it can arrive too late.
 So `native/display/tvborrow.c` borrows the TV, and runs RetroArch as its child. It holds
 the loan until RetroArch has ended in any way, asks GNOME to end the loan while
 its file is still open, and waits for the answer. Only then does tubeplay change
-the layout. Some rules follow from this:
+the layout:
 
-- Nothing in tubeplay may kill `tvborrow`. It passes SIGTERM on, and kills a game
-  that ignores it after three seconds. It runs in a process group of its own.
-- If it was killed anyway, there is no confirmation. tubeplay then waits two
-  seconds before it changes the layout.
-- When GNOME leaves the screen during a loan, for a text console or another user,
-  it tries to end the loan and fails. Asking it once more would crash it. In this
-  case `tvborrow` waits until GNOME is back, closes the file, and lets GNOME
-  notice that by itself.
-- RetroArch can take its video driver down and up again during a game. The loan
-  does not change, because `tvborrow` holds it.
+- `tvborrow` runs in its own process group and is never killed by tubeplay;
+  normal-path timeout nesting (`tvstage.c QUIT_MS < tvborrow.c QUIT_MS` and
+  `tvborrow.c QUIT_MS + ANSWER_MS < GIVE_BACK_SECONDS`) and this isolation are
+  enforced in `tests/test_tvborrow.py` and `tests/test_layers.py`.
+- If `tvborrow` was killed anyway (no confirmation), tubeplay waits two
+  seconds before changing the layout.
+- When GNOME leaves the screen during a loan (VT switch or user switch),
+  it tries to end the loan and fails. Asking it once more would crash it, so
+  `tvborrow` waits until GNOME is back, closes the file, and lets GNOME
+  notice on its own.
+- RetroArch can take its video driver down and up again during a game without
+  losing the loan, because `tvborrow` holds it.
 
 `tools/vm/lease_check.py` tests this in a virtual machine with the same GNOME:
 
@@ -116,8 +118,8 @@ On 22 December 2026, on the real TV at 59.94 Hz:
 - **The NVIDIA driver's own display route is off limits.** With a lease,
   Vulkan's `VK_KHR_display` ignores our EDID and offers the dongle's PC modes,
   up to 1920x1080, which would harm a CRT TV. The library goes through the
-  kernel, where only our modes are on offer, and refuses to start when any
-  mode's line rate is outside 15 to 16.5 kHz.
+  kernel and rejects any mode outside the shared 15–16.5 kHz window
+  (`tests/test_layers.py`, `tests/native/test_tvlease.c`).
 - The library is a Vulkan layer that stands in for a display. RetroArch's
   `khr_display` driver uses it unchanged, and so do cores that draw with
   Vulkan themselves, such as the Nintendo 64 one.

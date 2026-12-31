@@ -38,7 +38,9 @@ def test_the_shader_has_the_numbers_of_the_settings() -> None:
     del numbers["LAST"]
     assert len(numbers) == 2
     for name, number in numbers.items():
-        assert list(Filter).index(Filter[name]) == int(number)
+        assert list(Filter).index(Filter[name]) == int(number), (
+            f"filter.slang {name}={number} disagrees with Filter enum index in settings.py."
+        )
     assert f"1.0 1.0 {len(Filter) - 1}.0 1.0" in text
 
 

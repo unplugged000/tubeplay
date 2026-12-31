@@ -14,8 +14,9 @@ from tubeplay.base import paths
 from tubeplay.base.settings import PictureArea
 from tubeplay.base.timing import GameTiming, make_mode
 from tubeplay.crt.picture import Picture, place_area
-from tubeplay.play import retroarch
+from tubeplay.play import retroarch, stage
 from tubeplay.play.retroarch import Launch, RetroArch
+from tubeplay.play.stage import Stage, StageLaunch, StageSpec
 
 PROJECT = Path(__file__).parent.parent
 STUBBORN = "trap '' TERM; echo ready; while :; do sleep 0.05; done"
@@ -125,34 +126,63 @@ def test_it_says_why_it_cannot_borrow_and_starts_nothing(tvborrow: Path, tmp_pat
     assert status.read_text().startswith("failed: there is no Wayland desktop")
 
 
-def test_tubeplay_never_kills_tvborrow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("runner", ["retroarch", "stage"])
+def test_tubeplay_never_kills_tvborrow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: str
+) -> None:
     native = tmp_path / "native"
     native.mkdir()
     fake = native / "tvborrow"
     fake.write_text(f"#!/bin/sh\n{STUBBORN}\n")
     fake.chmod(0o755)
     monkeypatch.setattr(paths, "NATIVE", native)
-    monkeypatch.setattr("tubeplay.play.retroarch.GIVE_BACK_SECONDS", 0.2)
+    monkeypatch.setattr(retroarch, "GIVE_BACK_SECONDS", 0.2)
+    monkeypatch.setattr(stage, "GIVE_BACK_SECONDS", 0.2)
+    monkeypatch.setattr(stage, "STOP_SECONDS", 0.1)
     mode = make_mode(GameTiming(60, 240))
-    game = RetroArch(
-        Launch(
-            core=tmp_path / "core.so",
-            content=None,
-            mode=mode,
-            area=place_area(PictureArea(), mode.width, mode.lines),
-            picture=Picture(),
-            monitor=0,
-            saves=tmp_path / "saves",
-            states=tmp_path / "states",
-            bios=tmp_path,
-            lease={},
-        ),
-        tmp_path / "ra",
-    )
+    area = place_area(PictureArea(), mode.width, mode.lines)
+    game: RetroArch | Stage
+    if runner == "retroarch":
+        game = RetroArch(
+            Launch(
+                core=tmp_path / "core.so",
+                content=None,
+                mode=mode,
+                area=area,
+                picture=Picture(),
+                monitor=0,
+                saves=tmp_path / "saves",
+                states=tmp_path / "states",
+                bios=tmp_path,
+                lease={},
+            ),
+            tmp_path / "ra",
+        )
+    else:
+        game = Stage(
+            StageLaunch(
+                spec=StageSpec(program=tmp_path / "game", folder=str(tmp_path)),
+                mode=mode,
+                area=area,
+                picture=Picture(),
+                lease={},
+            ),
+            tmp_path / "stage",
+        )
     try:
-        time.sleep(0.2)
+        assert os.getpgid(game.process.pid) == game.process.pid, (
+            f"{runner} must run tvborrow in its own process group so session cleanup "
+            "cannot SIGKILL it and crash GNOME (ADR 0005)."
+        )
+        output = game.answers if isinstance(game, RetroArch) else game.log
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and "ready" not in output.read_text(errors="replace"):
+            time.sleep(0.01)
+        assert "ready" in output.read_text(errors="replace")
         game.stop(0.1)
-        assert game.process.poll() is None
+        assert game.process.poll() is None, (
+            f"{runner}.stop() must never SIGKILL tvborrow while holding a DRM lease (ADR 0005)."
+        )
         assert not game.returned_tv()
         game.lease.write_text("returned\n")
         assert game.returned_tv()

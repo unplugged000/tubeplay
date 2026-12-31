@@ -39,30 +39,20 @@ RetroArch. The largest difference was 0.7 of 255 levels.
 
 ## Rules
 
-- **Filter before scaling, on the values as they are.** The filters work on
-  encoded RGB. Linear light thins dark outlines and leaves grey streaks beside
-  bright objects. `crt.slang` averages lines in linear light, so the two steps
-  cannot share one formula.
-- **Count in game pixels, except for the two Notch + Low filters.** The other
-  coefficients belong to one game pixel, for sources of 256 to 384 pixels.
-  Frames of 512 pixels need special handling: see `wide` in
-  `tools/filter_model.py`.
-- **No filter on pictures rendered at a higher resolution,** such as a Nintendo
-  64 game at 2560 dots. They have no game pixels to filter.
-- **Notch + Low counts in time.** These two treat the full width of a console's
-  line as 640 samples, whether the game has 256 or 320 pixels. The size and
-  place of the picture on the TV must not change that.
-- **Keep the overshoot of Notch + Low.** An edge overshoots by about 8.6%, as
-  over a real cable. The other filters limit each pixel to the range of its
-  neighbours. These two must not.
-- **Never two filters at once.** While a core's own Blargg filter is on, or
-  another core filter that imitates a video cable, these filters are off. The
-  core's filter wins, because the player chose it for that system. The list of
-  core options says which options count, so a new core cannot be forgotten. The
-  rule also holds when the player changes the core option during a game. The
-  player's choice here is kept, comes back when the core's filter goes off, and
-  is shown as "Off: the core's own filter is on" until then.
-- **Chosen per system,** saved, and changed live like the picture area.
+- **Filter before scaling, on encoded RGB.** Linear light thins dark outlines
+  and leaves grey streaks beside bright objects, whereas `crt.slang` averages
+  lines in linear light, so the two steps stay separate.
+- **Game-pixel vs time-domain filters:** the composite filters count in game
+  pixels (256–384 px; 512 px frames use `wide` in `tools/filter_model.py`) and
+  clamp within neighbour range. The two Notch + Low filters treat every line as
+  640 time samples regardless of picture size or position, and keep their edge
+  overshoot (~8.6% NTSC, ~10.1% Genesis). `tools/shader_check.py` checks these
+  against `filter.slang`.
+- **Mutual exclusion and eligibility:** filters are chosen per system, disabled
+  on native higher-resolution cores, vertical games, active core cable filters
+  (which win live and show as "Off: the core's own filter is on"), and active
+  Edge-adaptive (FSR) scaling (`tests/test_filters.py`,
+  `tests/test_properties.py`).
 
 ## Considered options
 

@@ -38,7 +38,7 @@ build/standin/retroarch: tools/vm/standin.c build/drm-lease-v1.c build/drm-lease
 build/tvlease.json: native/display/tvlease.json | build
 	cp $< $@
 
-build/tvoverlay.so: native/display/tvoverlay.c | build
+build/tvoverlay.so: native/display/tvoverlay.c native/display/tvoverlay.h | build
 	$(SHARED) -fvisibility=hidden
 	$(PLACE)
 
@@ -46,7 +46,7 @@ build/tvoverlay.json: native/display/tvoverlay.json | build
 	cp $< $@
 
 # The stage of a recomp, and the layer that brings it the game's pictures.
-build/tvstage: native/stage/tvstage.c native/stage/tvstage.h native/stage/tvstage-shaders.h build/xdg-shell.c build/xdg-shell.h | build
+build/tvstage: native/stage/tvstage.c native/stage/tvstage.h native/stage/tvstage-shaders.h native/display/tvoverlay.h build/xdg-shell.c build/xdg-shell.h | build
 	$(PROGRAM) -Ibuild -lwayland-client -lvulkan -lX11 -lXext -lXrandr -lXtst
 	$(PLACE)
 
@@ -66,7 +66,7 @@ build/lib32/libXxf86vm.so.1: native/stage/tvxf86vm.c | build
 	$(CC) -m32 $(CFLAGS) -fPIC -shared -nostdlib -Wl,-soname,libXxf86vm.so.1 -o $@.new $< $(LIBC32)
 	$(PLACE)
 
-build/coreoptions.so: native/libretro/coreoptions.c native/libretro/libretro.h | build
+build/coreoptions.so: native/libretro/coreoptions.c native/libretro/libretro.h native/display/tvoverlay.h | build
 	$(SHARED)
 	$(PLACE)
 
@@ -87,7 +87,7 @@ STRICT = -O2 -Wall -Wextra -Werror -Wshadow -Wformat=2 -Wundef -Wvla -Wstrict-pr
 # tvwindow.c reads arguments by a signature that the analyzer cannot follow.
 STRICT += -Wno-analyzer-va-arg-type-mismatch -Wno-analyzer-va-list-exhausted
 
-build/warnings: native/display/tvwindow.c native/display/tvlease.c native/display/tvoverlay.c native/display/tvborrow.c native/libretro/coreoptions.c native/libretro/testcore.c native/stage/tvstage.c native/stage/tvframes.c native/stage/tvapart.c native/stage/tvxf86vm.c native/stage/tvstage.h native/stage/tvstage-shaders.h build/drm-lease-v1.h build/presentation-time.h build/xdg-shell.h
+build/warnings: native/display/tvwindow.c native/display/tvlease.c native/display/tvoverlay.c native/display/tvoverlay.h native/display/tvborrow.c native/libretro/coreoptions.c native/libretro/testcore.c native/stage/tvstage.c native/stage/tvframes.c native/stage/tvapart.c native/stage/tvxf86vm.c native/stage/tvstage.h native/stage/tvstage-shaders.h build/drm-lease-v1.h build/presentation-time.h build/xdg-shell.h
 	for file in $(filter native/%.c,$^); do $(CC) $(STRICT) -Ibuild $(DRM) -c -o $@ $$file || exit 1; done
 
 # Not every linker looks for the libraries that our libraries need.
@@ -99,7 +99,7 @@ build/test_tvframes: tests/native/test_tvframes.c native/stage/tvframes.c native
 	$(CC) -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-o $@ $< -lpthread
 
-build/test_tvoverlay: tests/native/test_tvoverlay.c native/display/tvoverlay.c
+build/test_tvoverlay: tests/native/test_tvoverlay.c native/display/tvoverlay.c native/display/tvoverlay.h
 	$(CC) -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-o $@ $<
 

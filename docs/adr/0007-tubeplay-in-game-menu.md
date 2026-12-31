@@ -27,12 +27,10 @@ WSI (on the desktop and in `tools/simtv.py`).
 - **Save and load states:** tubeplay lists 10 numbered slots (0 to 9) with
   timestamps and screenshot previews. Saving sends `STATE_SLOT_PLUS`/`MINUS`
   and `SAVE_STATE` over RetroArch's standard input and writes the captured
-  screenshot atomically beside the `.state` file (`<game>.stateN.png`). Loading
-  sends `LOAD_STATE` and immediately resumes. Deleting asks for a second press
-  of Select and removes both files.
-- **A second press before progress is lost:** Load State, Console Reset,
-  Relaunch and Close Game ask on the last line, and act when the same button
-  is pressed again. Any other button means no.
+  screenshot atomically beside the `.state` file (`<game>.stateN.png`).
+  Destructive actions (Load State, Delete Slot, Console Reset, Relaunch, Close
+  Game) require a second confirming press (`tests/test_ingame.py`,
+  `tests/test_properties.py`).
 - **One slot step per frame:** RetroArch reads its commands once a frame, and
   takes a slot step only when the frame before read none. Steps sent together
   count as one, and the state then goes to another slot. So after each step
@@ -42,14 +40,14 @@ WSI (on the desktop and in `tools/simtv.py`).
   `GET_STATUS` would answer too, but RetroArch 1.22.2 crashes on it in a
   tubeplay game. `LOAD_STATE_SLOT n` needs no steps, but it does not reset the
   preemptive frames as `LOAD_STATE` does.
-- **Core options:** tubeplay renders Core Options directly inside its own
-  in-game menu, using the exact option list resolved by `native/libretro/coreoptions.c`
-  from `tubeplay/games/option_lists.py` (including dynamic arcade dipswitches), with
-  no duplicate definitions. Changes are saved to the same per-system or
-  per-game files and pushed live to `native/libretro/coreoptions.c` through the shared
-  header (`options_gen`) and `live-choices.txt`. RetroArch's RGUI is never
-  opened during normal play. RetroArch gets option files of its own, because
-  it writes the values it started with when a game closes.
+- **Core options and shared-memory ABI:** tubeplay renders Core Options directly
+  inside its own in-game menu from the list resolved by
+  `native/libretro/coreoptions.c` (including dynamic arcade dipswitches),
+  pushing live edits through `options_gen` and `live-choices.txt`. RetroArch
+  gets `own-options` files of its own so closing a game cannot overwrite choices
+  made in tubeplay's menu. `tests/test_layers.py` verifies `overlay.py` against
+  the shared C header `native/display/tvoverlay.h` used by `tvoverlay.c`,
+  `coreoptions.c`, and `tvstage.c`.
 
 ## Consequences
 
