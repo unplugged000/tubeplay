@@ -590,10 +590,17 @@ class Session:
         """
         if self.silent_until is None or self.game is None:
             return
-        before, self.output_back = self.output_back, self.audio.back()
+        before, self.output_back = self.output_back, self.audio.back(self.settings.volume)
         # The sound follows a moment after the output, so the second look counts.
         if (before and self.output_back) or time.monotonic() >= self.silent_until:
             self.silent_until = None
+            sink = self.audio.sink
+            if sink is None:
+                self.warnings = ["No sound output on the TV. Sound stays on the PC."]
+            elif sink != self.game.launch.audio_device and not isinstance(self.game, Stage):
+                # RetroArch opened the PC's output. `_send_sound` does this for a recomp.
+                with contextlib.suppress(ProcessLookupError):
+                    send_streams(os.getpgid(self.game.process.pid), sink)
             self.game.unmute()
 
     def _send_sound(self, game: Stage) -> None:
@@ -641,11 +648,13 @@ class Session:
             raise SessionError(f"there is no roms folder in {self.library.root}")
         menu_mode = self._plan()
         try:
+            if sound and self._wants_sound:
+                self.audio.look()
             self.output.start(self.modes, menu_mode)
             self.awake.start()
             self.unlocked.start()
-            if sound and not self._start_audio():
-                self.warnings.append("No sound output on the TV. Sound stays on the PC.")
+            if sound:
+                self._start_audio()  # If it is not there, a game looks again.
             chosen = self.settings.pc_sink
             if self.settings.audio is Audio.PC and chosen and not self.simulated:
                 self.pc_sink = chosen if chosen in pc_sinks() else None
@@ -676,10 +685,14 @@ class Session:
         self.slow_mode = mode if mode is not None and mode.slow else None
         return menu_mode
 
-    def _start_audio(self) -> bool:
-        """Open the TV's sound output if it is wanted. Return whether that went well."""
-        wants_sound = self.settings.audio is Audio.TV and not self.simulated
-        return not wants_sound or self.audio.start(self.settings.volume)
+    @property
+    def _wants_sound(self) -> bool:
+        return self.settings.audio is Audio.TV and not self.simulated
+
+    def _start_audio(self) -> None:
+        """Open the TV's sound output if it is wanted."""
+        if self._wants_sound:
+            self.audio.start(self.settings.volume)
 
     def _close_overlay(self) -> None:
         overlay, self.overlay = self.overlay, None
@@ -877,7 +890,7 @@ class Session:
             states=self.library.states(game.system),
             bios=self.library.bios,
             audio_device=self.audio.sink or self.pc_sink,
-            muted=self.audio.sink is not None,
+            muted=self._wants_sound,
             run_ahead=self.settings.run_ahead and game.system.run_ahead,
             options=game.system.options,
             offered=game.system.offered,
@@ -913,7 +926,7 @@ class Session:
             picture=picture,
             pads=[(pad.device, pad.mapping) for pad in pads],
             audio_device=self.audio.sink or self.pc_sink,
-            muted=self.audio.sink is not None,
+            muted=self._wants_sound,
             overlay=self._open_overlay(area, picture),
         )
         self.run(launch, paths.STAGE, stopping, tell_slow, direct=self.settings.direct)

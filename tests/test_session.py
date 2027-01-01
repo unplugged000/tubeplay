@@ -1,6 +1,7 @@
 """Settings, picture placement, RetroArch's files, and the session's decisions."""
 
 import json
+import os
 import subprocess
 import time
 from dataclasses import replace
@@ -450,7 +451,7 @@ class FakeGame:
     def __init__(self, launch: Launch, _folder: Path) -> None:
         self.made.append(launch)
         self.launch = launch
-        self.process = self
+        self.process, self.pid = self, 0
         self.stopped = self.first = False
         self.unmuted = 0
         # The cheat codes that were switched on while it ran.
@@ -665,14 +666,26 @@ def test_a_game_gets_its_sound_when_the_tvs_output_is_back(
     monkeypatch.setattr(session, "RetroArch", FakeGame)
     assert home.exists()
 
+    sessions: list[Session] = []
+    moved: list[tuple[int, str]] = []
+
     def looks(*there: bool, seconds: float = 60.0) -> list[int]:
         """Return how often the game was unmuted by the end of each look."""
         monkeypatch.setattr(session, "SILENT_SECONDS", seconds)
+        settings.change(audio=settings.Audio.TV)
         current = Session(FakeOutput())
+        monkeypatch.setattr(current.audio, "look", lambda: None)
+        monkeypatch.setattr(current.audio, "start", lambda _volume: False)
+        monkeypatch.setattr(session, "send_streams", lambda *where: moved.append(where))
         current.start()
         seen = iter(there)
-        current.audio.sink = "tv"
-        monkeypatch.setattr(current.audio, "back", lambda: next(seen))
+
+        def back(_volume: int) -> bool:
+            found = next(seen)
+            current.audio.sink = "tv" if found else current.audio.sink
+            return found
+
+        monkeypatch.setattr(current.audio, "back", back)
         game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
         current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
         running = current.game
@@ -682,6 +695,7 @@ def test_a_game_gets_its_sound_when_the_tvs_output_is_back(
         for _ in there:
             current.adjust()
             counts.append(running.unmuted)
+        sessions.append(current)
         return counts
 
     # Its sound follows a moment later. RetroArch's command switches, so once only.
@@ -689,6 +703,10 @@ def test_a_game_gets_its_sound_when_the_tvs_output_is_back(
     assert looks(True, False, True, True) == [0, 0, 0, 1]
     # A TV without sound: the game is heard on the PC then, as the player is told.
     assert looks(False, False, seconds=0.0) == [1, 1]
+    assert sessions[-1].warnings == ["No sound output on the TV. Sound stays on the PC."]
+    assert sessions[0].warnings == []
+    # The others opened the PC's output, as the TV's was not there yet.
+    assert moved == [(os.getpgid(0), "tv")] * 2
 
 
 def test_sound_on_the_pc_is_never_held_back(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -696,7 +714,7 @@ def test_sound_on_the_pc_is_never_held_back(home: Path, monkeypatch: pytest.Monk
     assert home.exists()
     current = Session(FakeOutput())
     current.start()
-    monkeypatch.setattr(current.audio, "back", lambda: pytest.fail("a look at the TV"))
+    monkeypatch.setattr(current.audio, "back", lambda _volume: pytest.fail("a look at the TV"))
     game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
     current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
     current.adjust()

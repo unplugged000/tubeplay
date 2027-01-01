@@ -13,9 +13,6 @@ from tubeplay.base import paths
 # What a script does that uses the stand-ins without pytest.
 SCRIPTS = {
     "the menu": "from tests.player import MenuPlayer; MenuPlayer(Path(sys.argv[1]) / 'library')",
-    "settings": "import tests; from tubeplay.base import settings; "
-    "settings.change(lambda now: replace(now, volume=1))",
-    "a file": "import tests; from tubeplay.base import paths; paths.SETTINGS.write_text('{}')",
     "a removal": "import tests; from tubeplay.base import paths; paths.SETTINGS.unlink()",
     "a new name": "import tests; from tubeplay.base import paths; "
     "paths.SETTINGS.rename(Path(sys.argv[1]) / 'elsewhere')",

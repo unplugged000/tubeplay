@@ -63,6 +63,8 @@ class World:
     inhibited: bool = False
     profile: int = 1
     volume: float = 0.4
+    deaf: bool = False  # The sound card misses the TV until the first loan.
+    named: float | None = None  # Since when it names the TV.
     clients: list[Any] = field(default_factory=list)
     # Called with each note, for a fault at a certain step.
     watcher: Callable[[list[Any]], None] | None = None
@@ -101,6 +103,7 @@ class World:
                 self.harm.append(f"helper {command} while a game had the TV")
             if command == "load":
                 self.modes = edid_modes(data)
+                self.name_tv()
                 self.note("helper", "load", data.hex())
             elif command == "unload":
                 self.modes, self.shown, self.lent, self.calibrating = [], "", False, False
@@ -119,8 +122,14 @@ class World:
 
     # --- PipeWire ---
 
+    def name_tv(self, after: float = 0) -> None:
+        """Tell the sound card of the TV. WirePlumber can then choose its profile by itself."""
+        if not self.deaf:
+            self.named, self.profile = time.monotonic() + after, 7
+
     def pw_dump(self) -> list[Any]:
-        present = self.plugged and self.loan is None
+        # A loan takes the output away for a moment. Otherwise the card goes on naming the TV.
+        present = self.named is not None and time.monotonic() >= self.named
         card = {
             "EnumProfile": [{"index": 1, "name": "off"}, {"index": 7, "name": "hdmi-stereo"}],
             "EnumRoute": [{"info": [1, TV_NAME], "profiles": [7]}] if present else [],
@@ -448,6 +457,8 @@ class WaylandClient:
             self.send(self.offer, 4)
             self.offer = None
         world.note("loan", "begins")
+        world.deaf = False
+        world.name_tv(after=0.5)
 
         def wait() -> None:
             # The kernel tells GNOME when the last copy of the loan's file is closed.

@@ -106,6 +106,7 @@ class TvApp:
         self.inputs = Inputs(self.sdl)
         self.browser = Browser(session.library, self)
         self.browser.pages.message = "\n\n".join(session.warnings) or None
+        session.warnings = []
         # The menu of the game that runs, and whether it is open. The game is paused then.
         self.menu: Menu | None = None
         self.in_menu = False
@@ -558,7 +559,9 @@ class TvApp:
         self._limit_rumble()
         if not self.stopping:
             self._open_window()
-        self.browser.pages.message = None if self.stopping else problem
+        warnings, self.session.warnings = self.session.warnings, []
+        said = "\n\n".join([*([problem] if problem else []), *warnings])
+        self.browser.pages.message = None if self.stopping else said or None
         if game is not None and problem is None:
             try:
                 LISTS.change(lambda now: now.played(game.key))

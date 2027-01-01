@@ -74,6 +74,7 @@ class World:
     unlocked: bool = False  # The PC does not lock by itself.
     # PipeWire.
     profile: int = 1
+    knows_tv: bool = False  # The sound card goes on naming the TV when that is off again.
     # The program.
     game: Game | None = None
     games: list[Game] = field(default_factory=list)
@@ -143,6 +144,8 @@ class World:
         self.in_desktop = False
         self.calibrating = False
         self.tv_on = on and not self.unplugged
+        if self.tv_on:
+            self.knows_tv, self.profile = True, 7  # WirePlumber can choose it by itself.
         return self.tv_on == on
 
     def _sound(self, command: Sequence[str]) -> str:
@@ -154,7 +157,7 @@ class World:
             return "Volume: 0.40"
         card = {
             "EnumProfile": [{"index": 1, "name": "off"}, {"index": 7, "name": "hdmi-stereo"}],
-            "EnumRoute": [{"info": [1, MONITOR_NAME], "profiles": [7]}] if self.tv_on else [],
+            "EnumRoute": [{"info": [1, MONITOR_NAME], "profiles": [7]}] if self.knows_tv else [],
             "Profile": [{"index": self.profile}],
         }
         sink = {"media.class": "Audio/Sink", "device.id": 40, "node.name": "tv"}
@@ -332,7 +335,7 @@ class Game:
             raise FileNotFoundError("retroarch")
         if world.game is not None and world.game.alive:
             world.harm.append("two games at once")
-        self.world, self.launch, self.process = world, launch, self
+        self.world, self.launch, self.process, self.pid = world, launch, self, 0
         self.returncode: int | None = 1 if self.fault == "exits early" else None
         # Nobody asks a game on the desktop whether it has the TV.
         self.silent = self.fault == "silent" and launch.lease is not None

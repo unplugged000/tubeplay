@@ -437,12 +437,14 @@ class Run:
         self._listen()
         time.sleep(0.3)
         world = self.world
+        # Without pw-dump, nobody can tell tubeplay that WirePlumber chose the profile.
+        unknown = "pw-dump" in world.hangs and not self.heard("wpctl", "set-profile")
         for wrong, what in (
             (world.plugged, "the TV is still on"),
             (world.loan is not None, "a game still has the TV"),
             (world.calibrating, "GNOME still holds a calibration"),
             (world.inhibited, "GNOME still keeps the PC unlocked"),
-            (world.profile != 1, "the sound card still has the TV's profile"),
+            (world.profile != 1 and not unknown, "the sound card still has the TV's profile"),
         ):
             if wrong:
                 world.harm.append(what)

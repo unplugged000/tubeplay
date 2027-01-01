@@ -632,6 +632,23 @@ def killed_in_the_list(run: Any) -> None:
 
 
 @scenario
+def late_sound(run: Any) -> None:
+    """Play right after a restart of the PC. The sound card misses the TV until a game has it."""
+    run.world.deaf = True
+    run.start()
+    run.wait("browsing")
+    assert (run.world.profile, run.heard("wpctl")) == (1, [])
+    launch(run, SNES, 1)
+    deadline = time.monotonic() + 5
+    while ["MUTE"] not in run.heard("game", "command"):
+        assert time.monotonic() < deadline, "the game stays silent"
+        time.sleep(0.02)
+    assert run.world.profile == 7
+    assert run.heard("wpctl", "set-volume")[-1][-1] == "1.00"
+    run.stop()
+
+
+@scenario
 def killed_in_a_game(run: Any) -> None:
     killed(run, in_game=True)
 

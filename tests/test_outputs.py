@@ -107,6 +107,47 @@ def test_sound_goes_to_the_port_named_like_our_edid() -> None:
     assert audio.find_route([sound_card([2, "x", MONITOR_NAME], "no")]) is None
 
 
+def test_a_profile_that_came_with_the_tv_is_not_given_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WirePlumber can choose the TV's profile by itself as soon as the TV appears."""
+    ours = sound_card([2, "device.product.name", MONITOR_NAME])
+    now = ours["info"]["params"]["Profile"][0]
+    given: list[audio.Route] = []
+    monkeypatch.setattr(audio, "_dump", lambda: [ours, sound_output(91, "tv", 7)])
+    monkeypatch.setattr(audio, "_wpctl", lambda *_: "Volume: 0.40")
+    monkeypatch.setattr(audio, "_keep", given.append)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    sound = audio.TvAudio()
+    sound.look()
+    now["index"] = 1
+    assert sound.start(100)
+    assert [(route.profile, route.previous) for route in given] == [(1, 0)]
+
+
+def test_a_card_can_notice_the_tv_late(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On NVIDIA that can take until the first game borrows the TV."""
+    ours = sound_card([2, "device.product.name", MONITOR_NAME])
+    deaf = {"id": ours["id"], "info": {"params": ours["info"]["params"] | {"EnumRoute": []}}}
+    there: list[Any] = [deaf]
+    told: list[tuple[str, ...]] = []
+
+    def wpctl(*said: str) -> str:
+        told.append(said)
+        return "Volume: 0.40"
+
+    monkeypatch.setattr(audio, "_dump", lambda: there)
+    monkeypatch.setattr(audio, "_wpctl", wpctl)
+    monkeypatch.setattr(audio, "_keep", lambda _route: None)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    sound = audio.TvAudio()
+    sound.look()
+    assert not sound.start(100, timeout=0.01)
+    assert not sound.back(100)
+    assert told == []
+    there[:] = [ours, sound_output(91, "tv", 7)]
+    assert sound.back(70)
+    assert (sound.sink, told[-1]) == ("tv", ("set-volume", "91", "0.70"))
+
+
 def test_the_sink_of_a_sound_card() -> None:
     route = audio.Route(80, 1, 0, (7, 8))
     tv, monitor = sound_output(91, "tv", 7), sound_output(90, "monitor", 4)
@@ -144,7 +185,7 @@ assert tv.start(100)
 tv.set_volume(120)
 if sys.argv[1] == "another output":
     found[1] = sound_output(95, "tv", 7)  # After a game that had borrowed the TV.
-    assert tv.back() and tv.back()
+    assert tv.back(120) and tv.back(120)
 if sys.argv[1] == "stop":
     tv.stop()
 print("on", flush=True)

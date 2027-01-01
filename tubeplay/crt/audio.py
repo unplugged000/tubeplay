@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from tubeplay.crt.edid import MONITOR_NAME
@@ -138,6 +138,7 @@ def _keep(route: Route) -> subprocess.Popen[bytes]:
         ["/bin/sh", "-c", _KEEPER, "sh", str(route.device), str(route.previous)],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,  # The output can be gone, and its volume with it.
         bufsize=0,
         start_new_session=True,
     )
@@ -183,6 +184,7 @@ class TvAudio:
     """The TV's sound output, for the length of a session."""
 
     def __init__(self) -> None:
+        self.before: dict[int, int] = {}
         self.route: Route | None = None
         self.sink: str | None = None
         self.sink_id = 0
@@ -191,34 +193,62 @@ class TvAudio:
         # The output whose volume was set last, and to what.
         self.volume: tuple[int, int] | None = None
 
-    def start(self, volume: int, timeout: float = 5.0) -> bool:
-        """Open the output. The driver needs a moment after the TV appears."""
+    def look(self) -> None:
+        """Note what the sound cards have, while the TV is still off.
+
+        WirePlumber can choose the TV's profile by itself as soon as the card notices the TV.
+        After that, nobody can tell any more what the card had.
+        """
+        self.before = {
+            int(item["id"]): int(profile["index"])
+            for item in _dump()
+            for profile in _part(item, "params").get("Profile", [])[:1]
+        }
+
+    def _find(self) -> Route | None:
+        route = find_route(_dump())
+        return route and replace(route, previous=self.before.get(route.device, route.previous))
+
+    def start(self, volume: int, timeout: float = 2.0) -> bool:
+        """Open the output. The driver needs a moment after the TV appears.
+
+        On NVIDIA, the card can also miss the TV until the first game borrows it, above all
+        after a restart of the PC. So a game looks again: see `back`.
+        """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            self.route = self.route or find_route(_dump())
-            if self.route is not None:
-                try:
-                    self.keeper = self.keeper or _keep(self.route)  # Before anything changes.
-                except OSError:
-                    return False
-                _set_profile(self.route.device, self.route.profile)
-                time.sleep(0.3)
-                found = find_sink(_dump(), self.route)
-                if found is not None:
-                    self.sink_id, self.sink = found
-                    self.previous_volume = _volume(self.sink_id)
-                    self._tell_keeper()
-                    self.set_volume(volume)
-                    return True
+            if self._open(volume):
+                return True
             time.sleep(0.3)
         return False
 
-    def back(self) -> bool:
-        """Return whether the TV's output is there.
+    def _open(self, volume: int) -> bool:
+        self.route = self.route or self._find()
+        if self.route is None:
+            return False
+        try:
+            self.keeper = self.keeper or _keep(self.route)  # Before anything changes.
+        except OSError:
+            return False
+        _set_profile(self.route.device, self.route.profile)
+        time.sleep(0.3)
+        found = find_sink(_dump(), self.route)
+        if found is None:
+            return False
+        self.sink_id, self.sink = found
+        self.previous_volume = _volume(self.sink_id)
+        self._tell_keeper()
+        self.set_volume(volume)
+        return True
+
+    def back(self, volume: int) -> bool:
+        """Return whether the TV's output is there. Open it if it was not there before.
 
         It goes away for about a second when a game borrows the TV.
         """
-        found = find_sink(_dump(), self.route) if self.route is not None else None
+        if self.sink is None or self.route is None:
+            return self._open(volume)
+        found = find_sink(_dump(), self.route)
         if found is not None and found != (self.sink_id, self.sink):
             self.sink_id, self.sink = found
             self._tell_keeper()
@@ -245,3 +275,5 @@ class TvAudio:
         if keeper is not None:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 keeper.communicate(timeout=GIVE_BACK_SECONDS)
+        elif self.before and (route := self._find()):
+            _set_profile(route.device, route.previous)  # WirePlumber may have changed it.
