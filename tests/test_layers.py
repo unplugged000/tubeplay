@@ -126,15 +126,14 @@ def test_screens_use_canonical_background_tasks() -> None:
     )
 
 
-def test_nobody_saves_a_whole_copy_of_the_settings() -> None:
-    wrong = [
-        str(path.relative_to(PACKAGE))
-        for path in sorted(PACKAGE.rglob("*.py"))
-        if "settings.save(" in path.read_text()
-    ]
+def test_nobody_keeps_a_copy_of_what_a_file_holds() -> None:
+    kept = re.compile(
+        r"self\.\w+(: [^=]+)? = (\w+\.)?(settings\.load|STORE\.now|LISTS\.now|TIMINGS\.now)\("
+    )
+    wrong = [str(path) for path in sorted(PACKAGE.rglob("*.py")) if kept.search(path.read_text())]
     assert not wrong, (
-        "settings.save() undoes what the other program has just saved, because the PC app and "
-        "the session both write settings.json; use settings.save_changes(): " + ", ".join(wrong)
+        "The PC app and a session both change these files, so a copy is soon an old one. "
+        "Ask the file each time, which takes microseconds: see base/store.py. " + ", ".join(wrong)
     )
 
 

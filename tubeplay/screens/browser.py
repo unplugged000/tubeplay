@@ -2,12 +2,12 @@
 
 import unicodedata
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 
 from tubeplay.base.settings import FILTER_CHOICES, Filter, Scheme
 from tubeplay.games.library import Game, Library, sort_key
-from tubeplay.games.records import Lists
+from tubeplay.games.records import LISTS, Lists
 from tubeplay.games.systems import BY_FOLDER, EMULATORS, System
 from tubeplay.screens import icons
 from tubeplay.screens.palettes import PALETTES
@@ -174,14 +174,12 @@ class Browser:
     """The TV browser's state. `visible` is the number of rows on the screen."""
 
     library: Library
-    lists: Lists
     visible: int = 19
     message: str | None = None
     notice: str | None = None
     # The list and the game that the next press of the remove button takes out.
     removing: tuple[str, str] | None = None
     stack: list[Page] = field(default_factory=list)
-    save: Callable[[Lists], None] = Lists.save
     # What each setting stands at now. Empty while the TV has no sound of its own.
     values: Callable[[], Mapping[Setting, str]] = dict
     # The analog filter of each system that has one, by the system's folder.
@@ -197,6 +195,19 @@ class Browser:
     @property
     def page(self) -> Page:
         return self.stack[-1]
+
+    @property
+    def lists(self) -> Lists:
+        return LISTS.now()
+
+    def _change_lists(self, update: Callable[[Lists], Lists]) -> bool:
+        """Change Favorites or Recents. Return whether that went well, or say why not."""
+        try:
+            LISTS.change(update)
+        except OSError as error:
+            self.message = f"The list could not be saved.\n\n{error}"
+            return False
+        return True
 
     @property
     def selected(self) -> Row | None:
@@ -485,17 +496,17 @@ class Browser:
         return None
 
     def _favorite(self, target: object) -> None:
+        lists = self.lists
         if self.page.place == GameList("favorites"):
-            self.lists.group_favorites = not self.lists.group_favorites
-            self.save(self.lists)
-            self.notice = "Grouped by system" if self.lists.group_favorites else "Sorted by name"
-            self.refresh()
-            return
-        if isinstance(target, Game):
-            added = self.lists.add_favorite(target.key)
-            self.notice = "Added to Favorites" if added else "Already in Favorites"
-            if added:
-                self.save(self.lists)
+            grouped = not lists.group_favorites
+            if self._change_lists(lambda now: replace(now, group_favorites=grouped)):
+                self.notice = "Grouped by system" if grouped else "Sorted by name"
+                self.refresh()
+        elif isinstance(target, Game):
+            if target.key in lists.favorites:
+                self.notice = "Already in Favorites"
+            elif self._change_lists(lambda now: now.with_favorite(target.key)):
+                self.notice = "Added to Favorites"
 
     def _question(self) -> str | None:
         if self.removing is None:
@@ -523,12 +534,10 @@ class Browser:
             self.removing = (name, target.key)
             self.notice = self._question()
             return
-        self.lists.remove(name, target.key)
-        self.save(self.lists)
-        self.notice = f"Removed from {name.capitalize()}"
+        if self._change_lists(lambda now: now.without(name, target.key)):
+            self.notice = f"Removed from {name.capitalize()}"
         self.refresh()
 
     def played(self, game: Game) -> None:
-        self.lists.played(game.key)
-        self.save(self.lists)
+        self._change_lists(lambda now: now.played(game.key))
         self.refresh()

@@ -807,8 +807,6 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, application: Adw.Application) -> None:
         super().__init__(application=application, title="tubeplay", default_width=640)
         self.set_default_size(640, 760)
-        # `saved` is what the file had when the window last read or wrote it.
-        self.settings = self.saved = settings.load()
         self.store = Store.load()
         self._destroyed = False
         self._filter_task = _Latest()
@@ -904,17 +902,19 @@ class Window(Adw.ApplicationWindow):
 
     # --- Settings ------------------------------------------------------------
 
-    def _update(self, changed: Settings) -> None:
-        if changed == self.settings:
-            return
-        self.settings = changed
-        self._sync_stall_watch()
-        self.settings = self.saved = settings.save_changes(self.saved, changed)
-        self.session.send("reload")
+    @property
+    def settings(self) -> Settings:
+        """Return the player's settings as they are now."""
+        return settings.load()
+
+    def _update(self, update: Callable[[Settings], Settings] | None = None, **values: Any) -> None:
+        before = self.settings
+        if settings.change(update, **values) != before:
+            self._sync_stall_watch()
+            self.session.send("reload")
 
     def _adopt(self) -> None:
-        """Take over what the player changed on the TV. The session has saved it."""
-        self.settings = self.saved = settings.load()
+        """Show what the player changed on the TV. The session has saved it."""
         self._show_signal()
         self._show_filter()
         self._show_scaler()
@@ -997,9 +997,7 @@ class Window(Adw.ApplicationWindow):
         audio = _combo("Play sound on", ["The TV", "The PC"], int(self.settings.audio is Audio.PC))
         audio.connect(
             "notify::selected",
-            lambda row, _: self._update(
-                replace(self.settings, audio=Audio.PC if row.get_selected() else Audio.TV)
-            ),
+            lambda row, _: self._update(audio=Audio.PC if row.get_selected() else Audio.TV),
         )
         sound.add(audio)
         self.pc_sink = _combo("Output device", [SYSTEM_DEFAULT], 0)
@@ -1013,7 +1011,7 @@ class Window(Adw.ApplicationWindow):
         volume.get_adjustment().set_step_increment(5)
         volume.connect(
             "notify::value",
-            lambda row, _: self._update(replace(self.settings, volume=int(row.get_value()))),
+            lambda row, _: self._update(volume=int(row.get_value())),
         )
         for row, place in ((volume, 0), (self.pc_sink, 1)):
             audio.bind_property(
@@ -1050,7 +1048,7 @@ class Window(Adw.ApplicationWindow):
 
     def _sink_chosen(self, row: Adw.ComboRow, _: object) -> None:
         if row.get_selected() < len(self.sinks):
-            self._update(replace(self.settings, pc_sink=self.sinks[row.get_selected()]))
+            self._update(pc_sink=self.sinks[row.get_selected()])
 
     def _show_library(self) -> None:
         """Count the games in the background. A large Library takes a while."""
@@ -1211,7 +1209,7 @@ class Window(Adw.ApplicationWindow):
                 return
             path = folder.get_path() if folder else None
             if path:
-                self._update(replace(self.settings, library=path))
+                self._update(library=path)
                 self._show_library()
 
         dialog.select_folder(self, None, chosen)
@@ -1347,7 +1345,7 @@ class Window(Adw.ApplicationWindow):
         )
         fit.connect(
             "notify::selected",
-            lambda row, _: self._update(replace(self.settings, sharp=row.get_selected() == 0)),
+            lambda row, _: self._update(sharp=row.get_selected() == 0),
         )
         group.add(fit)
         page.add(group)
@@ -1384,7 +1382,7 @@ class Window(Adw.ApplicationWindow):
         )
         ahead.connect(
             "notify::active",
-            lambda row, _: self._update(replace(self.settings, run_ahead=row.get_active())),
+            lambda row, _: self._update(run_ahead=row.get_active()),
         )
         lag.add(ahead)
         direct = Adw.SwitchRow(
@@ -1394,7 +1392,7 @@ class Window(Adw.ApplicationWindow):
         )
         direct.connect(
             "notify::active",
-            lambda row, _: self._update(replace(self.settings, direct=row.get_active())),
+            lambda row, _: self._update(direct=row.get_active()),
         )
         lag.add(direct)
         steady = Adw.SwitchRow(
@@ -1404,7 +1402,7 @@ class Window(Adw.ApplicationWindow):
         )
         steady.connect(
             "notify::active",
-            lambda row, _: self._update(replace(self.settings, real_refresh=row.get_active())),
+            lambda row, _: self._update(real_refresh=row.get_active()),
         )
         direct.bind_property("active", steady, "visible", GObject.BindingFlags.SYNC_CREATE)
         lag.add(steady)
@@ -1439,22 +1437,15 @@ class Window(Adw.ApplicationWindow):
     def _filter_chosen(self, row: Adw.ComboRow, _: object) -> None:
         folder = SYSTEMS[self.filter_system.get_selected()].folder
         chosen = list(FILTER_CHOICES)[row.get_selected()]
-        filters = {key: value for key, value in self.settings.filters.items() if key != folder}
-        if chosen is not Filter.OFF:
-            filters[folder] = chosen
-        self._update(replace(self.settings, filters=filters))
+        self._update(lambda now: now.with_filter(folder, chosen))
         self._check_core_filter()
 
     def _handheld_changed(
         self, row: Adw.ComboRow, _: object, field: str, values: list[Handheld]
     ) -> None:
         chosen = values[row.get_selected()]
-        updated = (
-            replace(self.settings, gba_picture=chosen)
-            if field == "gba_picture"
-            else replace(self.settings, gb_picture=chosen)
-        )
-        self._update(updated)
+        change: dict[str, Any] = {field: chosen}
+        self._update(**change)
         self._check_core_filter()
 
     def _show_scaler(self) -> None:
@@ -1465,7 +1456,7 @@ class Window(Adw.ApplicationWindow):
     def _scaler_chosen(self, row: Adw.ComboRow, _: object) -> None:
         chosen = list(SCALER_CHOICES)[row.get_selected()]
         self.scaler_row.set_subtitle(SCALER_CHOICES[chosen][1])
-        self._update(replace(self.settings, handheld_scaler=chosen))
+        self._update(handheld_scaler=chosen)
         self._check_core_filter()
 
     def _fsr_blocks_filter(self, system: System) -> bool:
@@ -1538,16 +1529,16 @@ class Window(Adw.ApplicationWindow):
         change: dict[str, Any] = {name: int(row.get_value())}
         if self._for_50():
             # From now on this position no longer follows the 60 Hz one.
-            start = self.settings.signal_50 or self.settings.signal
-            self._update(replace(self.settings, signal_50=replace(start, **change)))
+            self._update(
+                lambda now: replace(now, signal_50=replace(now.signal_50 or now.signal, **change))
+            )
         else:
-            signal = replace(self.settings.signal, **change)
-            self._update(replace(self.settings, signal=signal))
+            self._update(lambda now: replace(now, signal=replace(now.signal, **change)))
         self.waiting_banner.set_revealed(self.session.in_game)
 
     def _area_changed(self, row: Adw.SpinRow, _: object, name: str) -> None:
-        area = replace(self.settings.area, **{name: int(row.get_value())})
-        self._update(replace(self.settings, area=area))
+        change = {name: int(row.get_value())}
+        self._update(lambda now: replace(now, area=replace(now.area, **change)))
         if name == "height":
             self._check_core_filter()
 
@@ -1567,7 +1558,7 @@ class Window(Adw.ApplicationWindow):
         rumble.get_adjustment().set_step_increment(10)
         rumble.connect(
             "notify::value",
-            lambda row, _: self._update(replace(self.settings, rumble=int(row.get_value()))),
+            lambda row, _: self._update(rumble=int(row.get_value())),
         )
         strength.add(rumble)
         page.add(strength)
@@ -1746,9 +1737,7 @@ class Window(Adw.ApplicationWindow):
         )
         width.connect(
             "notify::selected",
-            lambda row, _: self._update(
-                replace(self.settings, width=3840 if row.get_selected() else 2560)
-            ),
+            lambda row, _: self._update(width=3840 if row.get_selected() else 2560),
         )
         signal.add(width)
         page.add(signal)
@@ -1778,9 +1767,7 @@ class Window(Adw.ApplicationWindow):
         dark = _combo("Go dark after", labels, SAVER_MINUTES.index(self.settings.screen_saver))
         dark.connect(
             "notify::selected",
-            lambda row, _: self._update(
-                replace(self.settings, screen_saver=SAVER_MINUTES[row.get_selected()])
-            ),
+            lambda row, _: self._update(screen_saver=SAVER_MINUTES[row.get_selected()]),
         )
         rest.add(dark)
         page.add(rest)
@@ -1794,7 +1781,7 @@ class Window(Adw.ApplicationWindow):
         )
         live.connect(
             "notify::active",
-            lambda row, _: self._update(replace(self.settings, live_code=row.get_active())),
+            lambda row, _: self._update(live_code=row.get_active()),
         )
         development.add(live)
         page.add(development)
@@ -1820,8 +1807,7 @@ class Window(Adw.ApplicationWindow):
         self, row: Adw.SpinRow, _: object, name: str, kind: Callable[[float], float]
     ) -> None:
         change: dict[str, Any] = {name: kind(row.get_value())}
-        limits = replace(self.settings.limits, **change)
-        self._update(replace(self.settings, limits=limits))
+        self._update(lambda now: replace(now, limits=replace(now.limits, **change)))
         self._check_signal_kind()
 
     def _output_chosen(self, row: Adw.ComboRow, _: object) -> None:

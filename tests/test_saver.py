@@ -2,7 +2,6 @@
 
 import json
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,16 +10,17 @@ from typing import Any
 import pytest
 
 from tests.test_tv import LONG, PAD, FakeClient, FakeSdl, Pictures, names
-from tubeplay.base import settings
-from tubeplay.base.settings import Filter, Settings
+from tubeplay.base import paths, settings
+from tubeplay.base.settings import Settings
 from tubeplay.games import recomps
 from tubeplay.games.cheats import Cheat
 from tubeplay.games.library import Game, Library
-from tubeplay.games.records import Lists
-from tubeplay.games.systems import BY_FOLDER, RECOMPS, System
+from tubeplay.games.records import LISTS, Lists
+from tubeplay.games.systems import BY_FOLDER, RECOMPS
 from tubeplay.input.evdev import EV_ABS, EV_KEY, Event
 from tubeplay.play import session
 from tubeplay.play.overlay import MENU_BYTES
+from tubeplay.play.session import Session
 from tubeplay.play.stage import Stage
 from tubeplay.screens import saver, tv
 from tubeplay.screens.browser import Action, Browser
@@ -87,14 +87,13 @@ def test_the_dark_picture_is_black_but_for_its_word() -> None:
     assert max(frame[lit[0] : lit[0] + 3]) < 128  # Dim: it is not there to light the room.
 
 
-def test_the_setting_survives_and_rejects_other_numbers(tmp_path: Path) -> None:
-    path = tmp_path / "settings.json"
+def test_the_setting_survives_and_rejects_other_numbers() -> None:
     assert Settings().screen_saver == 5
-    settings.save(Settings(screen_saver=0), path)
-    assert settings.load(path).screen_saver == 0
+    settings.change(lambda _: Settings(screen_saver=0))
+    assert settings.load().screen_saver == 0
     for bad in (7, True, "10", None, 3.0):
-        path.write_text(json.dumps({"screen_saver": bad}))
-        assert settings.load(path).screen_saver == 5
+        paths.SETTINGS.write_text(json.dumps({"screen_saver": bad}))
+        assert settings.load().screen_saver == 5
 
 
 def test_a_button_without_a_meaning_still_counts_as_a_press(
@@ -156,7 +155,10 @@ def make_app(tmp_path: Path, clock: Clock, steps: list[Step]) -> tv.TvApp:
     (tmp_path / "roms/nintendo_snes/Game.sfc").touch()
     app = tv.TvApp.__new__(tv.TvApp)
     app.session = SimpleNamespace(  # type: ignore[assignment]
-        signal_moved=lambda: False, settings=Settings(), in_emulator=lambda game: game
+        signal_moved=lambda: False,
+        adjust=lambda: False,
+        settings=Settings(),
+        in_emulator=lambda game: game,
     )
     app.relaunch, app.again, app.menu_code = False, None, None
     app.still = False
@@ -167,7 +169,7 @@ def make_app(tmp_path: Path, clock: Clock, steps: list[Step]) -> tv.TvApp:
     app.menu_standing, app.menu_standing_since, app.menu_slid = (), 0.0, ()
     app.library_stamp, app.next_library_look = {}, float("inf")
     app.saver = Saver(1, clock)
-    app.browser = Browser(Library(tmp_path), Lists(), save=lambda _: None)
+    app.browser = Browser(Library(tmp_path))
     app.inputs = Script(app, clock, steps)  # type: ignore[assignment]
     return app
 
@@ -414,6 +416,7 @@ def test_a_relaunched_game_starts_again_unless_it_failed(
 
         Each ending says whether the player chose Relaunch, and what went wrong.
         """
+        LISTS.change(lambda _: Lists())
         app = make_app(tmp_path, Clock(), [])
         told: list[str] = []
         ran = iter(endings)
@@ -460,32 +463,22 @@ def test_tubeplays_settings_change_from_the_menu_of_a_game(
     monkeypatch.setattr(tv, "report_settings", lambda: told.append(app.session.settings))
     core_filter = [False]
 
-    def choose(system: System, chosen: Filter) -> None:
-        app.session.settings = replace(app.session.settings, filters={system.folder: chosen})
+    settings.change(gba_picture=settings.Handheld.FULL)
 
-    def choose_scaler(chosen: settings.Scaler) -> None:
-        app.session.settings = replace(app.session.settings, handheld_scaler=chosen)
+    class Playing(Session):
+        """A session with a game, as far as the menu's settings need one."""
 
-    def turn(step: int) -> None:
-        volume = app.session.settings.volume + 5 * step
-        app.session.settings = replace(app.session.settings, volume=volume)
+        def __init__(self) -> None:
+            self.audio = SimpleNamespace(sink="tv", set_volume=lambda _: None)  # type: ignore[assignment]
+            self.muted_at = self.game = None
 
-    app.session = SimpleNamespace(  # type: ignore[assignment]
-        settings=Settings(gba_picture=settings.Handheld.FULL),
-        audio=SimpleNamespace(sink="tv"),
-        muted=False,
-        cable_filter_on=lambda: core_filter[0],
-        choose_filter=choose,
-        choose_scaler=choose_scaler,
-        handheld_unscaled_reason=lambda g: session.handheld_unscaled_reason(
-            app.session.settings, g.system, 240
-        ),
-        turn_volume=turn,
-        choose=lambda **changes: setattr(
-            app.session, "settings", replace(app.session.settings, **changes)
-        ),
-        keep=lambda: None,
-    )
+        def cable_filter_on(self) -> bool:
+            return core_filter[0]
+
+        def handheld_unscaled_reason(self, game: Game) -> str:
+            return session.handheld_unscaled_reason(self.settings, game.system, 240)
+
+    app.session = Playing()
     game = Game(BY_FOLDER["nintendo_snes"], Path("Game.sfc"), "Game")
     menu = InGameMenu("Game", "Super Nintendo", tmp_path, "Game", has_options=False)
 
@@ -541,18 +534,24 @@ def test_tubeplays_settings_change_from_the_menu_of_a_game(
         assert menu.settings[1].value == name
         assert told[-1].handheld_scaler == key
         assert menu.settings[0].fixed is (key == "fsr")
-    app.session.settings = replace(app.session.settings, gba_picture=settings.Handheld.ORIGINAL)
+    settings.change(gba_picture=settings.Handheld.ORIGINAL)
     assert shown()[1] == ("Scaling", "-", True)
     assert menu.settings[1].info == "Applies when shown full screen."
     game = Game(BY_FOLDER["nintendo_n64"], Path("Game.z64"), "Game")
     # The sound comes from the PC: there is nothing to set on the TV.
     app.session.audio.sink = None
     assert [label for label, _, _ in shown()] == ["Filter", "Rumble"]
-    # A choice that cannot be saved still holds, and the menu says so.
+    # A choice that cannot be saved does not hold, and the menu says so.
     core_filter[0], game = False, Game(BY_FOLDER["nintendo_snes"], Path("Game.sfc"), "Game")
-    monkeypatch.setattr(app.session, "keep", lambda: "The disk is full")
+
+    def full(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(paths, "write_atomic", full)
+    before = shown()[0]
     change("filter", 1)
-    assert (menu.settings[0].value, menu.notice_danger) == ("Off", True)
+    assert menu.notice_danger
+    assert shown()[0] == before
 
 
 def test_a_disc_chosen_in_the_menu_goes_in_when_the_game_runs_again(

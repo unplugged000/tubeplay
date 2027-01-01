@@ -52,7 +52,7 @@ from tubeplay.crt.picture import (
 )
 from tubeplay.games import core_options
 from tubeplay.games.library import Game, Library
-from tubeplay.games.records import Lists
+from tubeplay.games.records import LISTS, Lists
 from tubeplay.games.systems import BY_FOLDER, SYSTEMS, System
 from tubeplay.play.session import handheld_unscaled_reason, picture_for, stage_area
 from tubeplay.play.stage import StageSpec
@@ -423,21 +423,16 @@ def test_browser_state_machine(tmp_path: Path) -> None:
     class BrowserMachine(RuleBasedStateMachine):
         def __init__(self) -> None:
             super().__init__()
-            self.lists = Lists(
-                favorites=[
-                    "nintendo_nes/Contra.nes",
-                    "nintendo_snes/Alpha.sfc",
-                    "sega_smd/Aladdin.md",
-                    "sega_smd/Sonic.md",
-                ],
-                recents=["nintendo_n64/Banjo.z64", "nintendo_nes/Zelda.nes"],
+            favorites = (
+                *("nintendo_nes/Contra.nes", "nintendo_snes/Alpha.sfc"),
+                *("sega_smd/Aladdin.md", "sega_smd/Sonic.md"),
             )
+            recents = ("nintendo_n64/Banjo.z64", "nintendo_nes/Zelda.nes")
+            LISTS.change(lambda _: Lists(favorites, recents))
             self.has_audio = True
             self.browser = Browser(
                 library,
-                self.lists,
                 visible=5,
-                save=lambda _: None,
                 values=lambda: (
                     {Setting.VOLUME: "100%", Setting.SOUND: "On"} if self.has_audio else {}
                 ),
@@ -448,8 +443,7 @@ def test_browser_state_machine(tmp_path: Path) -> None:
             prior_notice = self.browser.notice
             prior_selected = self.browser.selected
             prior_place = self.browser.page.place
-            prior_favs = list(self.lists.favorites)
-            prior_recents = list(self.lists.recents)
+            prior = LISTS.now()
 
             result = self.browser.act(action)
 
@@ -459,9 +453,9 @@ def test_browser_state_machine(tmp_path: Path) -> None:
                 assert prior_selected is not None and prior_selected.open is Exit.EXIT
 
             # Removing a favorite or recent requires the matching confirmation notice.
-            if len(self.lists.favorites) < len(prior_favs):
+            if len(LISTS.now().favorites) < len(prior.favorites):
                 assert prior_notice == REMOVE_AGAIN.format("Favorites")
-            if len(self.lists.recents) < len(prior_recents):
+            if len(LISTS.now().recents) < len(prior.recents):
                 assert prior_notice == REMOVE_AGAIN.format("Recents")
                 assert prior_place == GameList("recents")
 

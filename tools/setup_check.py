@@ -17,7 +17,6 @@ import threading
 import time
 import traceback
 from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -225,15 +224,10 @@ class Check:
         yield 0.6
         self.shot("session")
         window.pattern.set_active(True)
-        window._update(
-            replace(
-                window.settings,
-                area=settings.PictureArea(shift_x=20, shift_y=4, width=90, height=220),
-            )
-        )
+        window._update(area=settings.PictureArea(shift_x=20, shift_y=4, width=90, height=220))
         yield 0.6
         self.shot("pattern")
-        window._update(replace(window.settings, signal=TvSignal(-10, -4, 95)))
+        window._update(signal=TvSignal(-10, -4, 95))
         yield 2.5
         assert window.session.state == "browsing", window.session.state  # noqa: S101
         self.shot("moved")

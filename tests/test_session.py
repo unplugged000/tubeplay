@@ -3,11 +3,10 @@
 import json
 import os
 import subprocess
-import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 
@@ -27,6 +26,7 @@ from tubeplay.games import cheats, core_options, states
 from tubeplay.games.cores import CoreError
 from tubeplay.games.library import Library
 from tubeplay.games.option_lists import Option
+from tubeplay.games.records import TIMINGS
 from tubeplay.games.systems import BY_FOLDER, SYSTEMS
 from tubeplay.play import lag, session
 from tubeplay.play.overlay import capture_area
@@ -71,11 +71,8 @@ class FakeOutput:
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in (
-        "SETTINGS",
         "CONTROLLERS",
         "CORES",
-        "LISTS",
-        "TIMINGS",
         "RETROARCH",
         "CORE_OPTIONS",
         "UNPACKED",
@@ -88,12 +85,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         path = tmp_path / "library/roms" / name
         path.parent.mkdir(parents=True)
         path.touch()
-    settings.save(Settings(library=str(tmp_path / "library"), audio=settings.Audio.PC))
+    settings.change(lambda _: Settings(library=str(tmp_path / "library"), audio=settings.Audio.PC))
     return tmp_path
 
 
-def test_settings_survive_damage(tmp_path: Path) -> None:
-    path = tmp_path / "settings.json"
+def test_settings_survive_damage() -> None:
     chosen = Settings(
         library="/x",
         width=3840,
@@ -102,9 +98,9 @@ def test_settings_survive_damage(tmp_path: Path) -> None:
         handheld_scaler=Scaler.FSR,
         pc_sink="speakers",
     )
-    settings.save(chosen, path)
-    assert settings.load(path) == chosen
-    path.write_text(
+    settings.change(lambda _: chosen)
+    assert settings.load() == chosen
+    paths.SETTINGS.write_text(
         json.dumps(
             {
                 "width": "x",
@@ -115,45 +111,44 @@ def test_settings_survive_damage(tmp_path: Path) -> None:
             }
         )
     )
-    loaded = settings.load(path)
+    loaded = settings.load()
     assert (loaded.width, loaded.area.width, loaded.gba_picture, loaded.handheld_scaler) == (
         2560,
         100,
         Handheld.ORIGINAL,
         Scaler.BOX,
     )
-    path.write_text('{"volume": NaN, "area": {"height": Infinity}}')
-    assert (settings.load(path).volume, settings.load(path).area.height) == (100, 288)
-    path.write_text("{")
-    assert settings.load(path) == Settings()
+    paths.SETTINGS.write_text('{"volume": NaN, "area": {"height": Infinity}}')
+    assert (settings.load().volume, settings.load().area.height) == (100, 288)
+    paths.SETTINGS.write_text("{")
+    assert settings.load() == Settings()
 
 
-def test_an_old_picture_shift_becomes_a_signal_position(tmp_path: Path) -> None:
-    path = tmp_path / "settings.json"
-    path.write_text(json.dumps({"area": {"shift_x": -19, "shift_y": -5, "width": 98}}))
-    loaded = settings.load(path)
+def test_an_old_picture_shift_becomes_a_signal_position() -> None:
+    paths.SETTINGS.parent.mkdir()
+    paths.SETTINGS.write_text(json.dumps({"area": {"shift_x": -19, "shift_y": -5, "width": 98}}))
+    loaded = settings.load()
     assert loaded.signal == TvSignal(-19, -5)
     assert loaded.area == PictureArea(0, 0, 98, 240)
-    path.write_text(json.dumps({"area": {"shift_x": -80, "shift_y": 4}}))
-    loaded = settings.load(path)
+    paths.SETTINGS.write_text(json.dumps({"area": {"shift_x": -80, "shift_y": 4}}))
+    loaded = settings.load()
     assert loaded.signal == TvSignal(-57, 1)
     assert loaded.area == PictureArea(-23, 3)
-    path.write_text(json.dumps({"signal": {"x": 3, "width": 10}}))
-    assert settings.load(path).signal == TvSignal(3, 0, 80)
-    settings.save(replace(loaded, area=PictureArea(-3, -3)), path)
-    assert settings.load(path).area == PictureArea(-3, -3)
+    paths.SETTINGS.write_text(json.dumps({"signal": {"x": 3, "width": 10}}))
+    assert settings.load().signal == TvSignal(3, 0, 80)
+    settings.change(lambda _: replace(loaded, area=PictureArea(-3, -3)))
+    assert settings.load().area == PictureArea(-3, -3)
 
 
-def test_a_50_hz_signal_is_kept_apart(tmp_path: Path) -> None:
-    path = tmp_path / "settings.json"
-    assert settings.load(path).signal_50 is None
+def test_a_50_hz_signal_is_kept_apart() -> None:
+    assert settings.load().signal_50 is None
     chosen = Settings(signal=TvSignal(-19, -5), signal_50=TvSignal(8, 20, 95))
-    settings.save(chosen, path)
-    assert settings.load(path) == chosen
-    path.write_text(json.dumps({"signal_50": {"x": 500, "y": -90, "width": 1}}))
-    assert settings.load(path).signal_50 == TvSignal(24, -35, 80)
-    path.write_text(json.dumps({"signal": {"y": -5}, "signal_50": 3}))
-    assert settings.load(path).signal_50 is None
+    settings.change(lambda _: chosen)
+    assert settings.load() == chosen
+    paths.SETTINGS.write_text(json.dumps({"signal_50": {"x": 500, "y": -90, "width": 1}}))
+    assert settings.load().signal_50 == TvSignal(24, -35, 80)
+    paths.SETTINGS.write_text(json.dumps({"signal": {"y": -5}, "signal_50": 3}))
+    assert settings.load().signal_50 is None
 
 
 def test_handheld_pictures() -> None:
@@ -233,7 +228,7 @@ def test_a_game_that_is_new_since_start_gets_a_mode_of_its_own(
     monkeypatch.setattr(session, "RetroArch", FakeGame)
     monkeypatch.setattr(FakeGame, "made", [])
     monkeypatch.setattr(FakeGame, "timing", lambda _: None)
-    settings.save(replace(settings.load(), limits=limits))
+    settings.change(limits=limits)
     output = FakeOutput()
     current = Session(output)
     current.start()
@@ -264,7 +259,8 @@ def test_a_game_that_was_there_at_start_moves_nothing(monkeypatch: pytest.Monkey
         for game in current.library.games(system):
             # What its core reports is never exactly what was planned.
             timing = current.timing_of(game)
-            current.timings[game.key] = replace(timing, refresh=timing.refresh + 0.03)
+            reported = {game.key: replace(timing, refresh=timing.refresh + 0.03)}
+            TIMINGS.change(reported.__or__)
             current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
             current.finish(game)
     assert "move" not in output.calls
@@ -283,15 +279,16 @@ def test_a_rate_from_a_core_option_is_known_before_the_start(
     current = Session(FakeOutput())
     current.start()
     game = replace(current.library.games(nes)[0], system=nes)
-    current.timings[game.key] = GameTiming(55.5, 240)  # A European game, on Automatic.
+    # A European game, on Automatic.
+    TIMINGS.change(lambda _: {game.key: GameTiming(55.5, 240)})
     assert current.mode_for(game, {"x_region": "auto"}).refresh != pytest.approx(58.5, abs=0.01)
     assert current.mode_for(game, {"x_region": "fast"}).refresh == pytest.approx(58.5, abs=0.01)
     current.choices = {"x_region": "fast"}
     current._record(game, GameTiming(58.5, 240))
-    assert current.timings[game.key].refresh == 55.5
+    assert TIMINGS.now()[game.key].refresh == 55.5
     current.choices = {"x_region": "auto"}
     current._record(game, GameTiming(56.0, 240))
-    assert current.timings[game.key].refresh == 56.0
+    assert TIMINGS.now()[game.key].refresh == 56.0
 
 
 @pytest.mark.usefixtures("home")
@@ -306,7 +303,7 @@ def test_a_full_disk_after_a_game_does_not_end_the_session(
     current = Session(FakeOutput())
     game = current.library.games(BY_FOLDER["nintendo_nes"])[0]
     current._record(replace(game, system=BY_FOLDER["nintendo_n64"]), GameTiming(60, 240))
-    assert len(current.timings) == 1
+    assert TIMINGS.now() == {}
 
 
 def test_a_game_is_refused_with_a_reason(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -331,7 +328,7 @@ def test_a_game_is_refused_with_a_reason(home: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_no_library(home: Path) -> None:
-    settings.save(Settings(library=str(home / "nowhere"), audio=settings.Audio.PC))
+    settings.change(lambda _: Settings(library=str(home / "nowhere"), audio=settings.Audio.PC))
     with pytest.raises(SessionError, match="no roms folder"):
         Session(FakeOutput()).start()
     output = FakeOutput()
@@ -547,7 +544,7 @@ def test_the_player_can_turn_the_direct_way_off(
 ) -> None:
     monkeypatch.setattr(session, "RetroArch", FakeGame)
     monkeypatch.setattr(FakeGame, "made", [])
-    settings.save(replace(settings.load(), direct=False))
+    settings.change(direct=False)
     output = FakeOutput()
     current = Session(output)
     current.start()
@@ -572,8 +569,7 @@ def test_picture_settings_reach_a_running_game_once_they_settle(
     current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
     assert home.exists()
     for lines in (1, 2, 3):
-        settings.save(replace(settings.load(), area=PictureArea(shift_y=lines)))
-        current.reload()
+        settings.change(area=PictureArea(shift_y=lines))
         current.adjust()
     assert FakeGame.placed == []
     time.sleep(0.06)
@@ -594,21 +590,19 @@ def test_a_filter_chosen_on_the_tv_reaches_the_running_game(
     current = Session(FakeOutput())
     current.start()
     nes = BY_FOLDER["nintendo_nes"]
-    current.choose_filter(nes, Filter.GENESIS_COMPOSITE)
-    current.adjust()
+    settings.change(filters={nes.folder: Filter.GENESIS_COMPOSITE})
+    current.show_choice()
     assert pictures == []  # No game runs.
     current.launch(PreparedCore(current.library.games(nes)[0]), [], lambda: False, lambda _: None)
-    current.choose_filter(nes, Filter.NTSC_NOTCH_LOW)
+    settings.change(filters={nes.folder: Filter.NTSC_NOTCH_LOW})
     current.adjust()
+    assert pictures == []  # The PC app may have said so: does the player go on?
+    current.show_choice()
     current.adjust()
     assert pictures == [Filter.NTSC_NOTCH_LOW]
-    assert settings.load().filters == {}  # Only `keep` saves it.
-    assert current.keep() is None
-    assert settings.load().filters == {nes.folder: Filter.NTSC_NOTCH_LOW}
-    current.choose_filter(nes, Filter.OFF)
-    current.adjust()
+    settings.change(filters={})
+    current.show_choice()
     assert pictures[1:] == [Filter.OFF]
-    assert current.settings.filters == {}
 
 
 def test_a_handheld_scaler_chosen_on_the_tv_reaches_the_running_game(
@@ -620,8 +614,8 @@ def test_a_handheld_scaler_chosen_on_the_tv_reaches_the_running_game(
     gba_dir = home / "library/roms/nintendo_gba"
     gba_dir.mkdir(parents=True, exist_ok=True)
     (gba_dir / "Advance.gba").write_bytes(b"gba")
-    settings.save(
-        Settings(
+    settings.change(
+        lambda _: Settings(
             library=str(home / "library"),
             gba_picture=Handheld.FULL,
             filters={"nintendo_gba": Filter.SNES_COMPOSITE},
@@ -632,18 +626,14 @@ def test_a_handheld_scaler_chosen_on_the_tv_reaches_the_running_game(
     gba = current.library.games(BY_FOLDER["nintendo_gba"])[0]
     current.launch(PreparedCore(gba), [], lambda: False, lambda _: None)
     assert current.handheld_unscaled_reason(gba) == ""
-    current.choose_scaler(Scaler.SHARP)
-    current.adjust()
-    current.choose_scaler(Scaler.FSR)
-    current.adjust()
+    for scaler in (Scaler.SHARP, Scaler.FSR):
+        settings.change(handheld_scaler=scaler)
+        current.show_choice()
     assert [p.scaler for p in placed] == [Scaler.SHARP, Scaler.FSR]
     assert [p.filter for p in placed] == [Filter.SNES_COMPOSITE, Filter.OFF]
-    assert settings.load().handheld_scaler is Scaler.BOX  # Only `keep` saves it.
-    assert current.keep() is None
-    assert settings.load().handheld_scaler is Scaler.FSR
-    current.choose(gba_picture=Handheld.ORIGINAL)
+    settings.change(gba_picture=Handheld.ORIGINAL)
     assert current.handheld_unscaled_reason(gba) == "Applies when shown full screen."
-    current.choose(gba_picture=Handheld.FULL, area=PictureArea(height=180))
+    settings.change(gba_picture=Handheld.FULL, area=PictureArea(height=180))
     assert current.handheld_unscaled_reason(gba) == "Picture height matches the handheld."
 
 
@@ -702,8 +692,7 @@ def test_the_signal_moves_once_the_player_settles(
     assert home.exists()
     assert not current.signal_moved()
     before = output.modes[0]
-    settings.save(replace(settings.load(), signal=TvSignal(-19, -5)))
-    current.reload()
+    settings.change(signal=TvSignal(-19, -5))
     assert not current.signal_moved()
     time.sleep(0.06)
     assert current.signal_moved()
@@ -715,7 +704,7 @@ def test_the_signal_moves_once_the_player_settles(
 
 def test_the_50_hz_signal_moves_by_itself(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(session, "MOVE_SECONDS", 0)
-    settings.save(replace(settings.load(), limits=TvLimits(min_refresh=50)))
+    settings.change(limits=TvLimits(min_refresh=50))
     output = FakeOutput()
     current = Session(output)
     current.start()
@@ -725,8 +714,7 @@ def test_the_50_hz_signal_moves_by_itself(home: Path, monkeypatch: pytest.Monkey
     assert slow is not None
     assert slow.slow
     assert slow in output.modes
-    settings.save(replace(settings.load(), signal_50=TvSignal(0, 12)))
-    current.reload()
+    settings.change(signal_50=TvSignal(0, 12))
     assert current.signal_moved()
     current.move_signal()
     assert not current.signal_moved()
@@ -760,63 +748,23 @@ def test_a_signal_chosen_on_the_tv_is_tried_before_it_is_kept(
     assert home.exists()
     before = current.menu_mode
     assert before is not None
-    current.choose(signal=TvSignal(0, -3))
+    current.trial = {"signal": TvSignal(0, -3)}
     assert current.signal_moved()  # At once: a button said so.
     current.move_signal()
+    assert not current.signal_moved()
     assert current.menu_mode is not None
     assert current.menu_mode.v_front == before.v_front + 3
     assert settings.load().signal == TvSignal()
-    assert current.keep() is None
-    assert settings.load().signal == TvSignal(0, -3)
-
-    def full(*_: object) -> None:
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(paths, "write_atomic", full)
-    current.choose(signal=TvSignal())
-    assert "could not be saved" in str(current.keep())
-    assert settings.load().signal == TvSignal(0, -3)
-
-
-@pytest.mark.usefixtures("home")
-def test_the_session_keeps_what_the_pc_app_has_just_saved() -> None:
-    """The PC app's message is still on its way when the player changes something."""
-    playing = Session(FakeOutput())
-    settings.save(replace(settings.load(), sharp=False))
-    playing.choose(volume=85)
-    assert playing.keep() is None
-    assert (settings.load().sharp, settings.load().volume) == (False, 85)
-    assert playing.settings == settings.load()
-    # A later save does not bring back an older choice of its own either.
-    settings.save(replace(settings.load(), volume=60))
-    playing.choose(rumble=40)
-    assert playing.keep() is None
-    assert (settings.load().volume, settings.load().rumble) == (60, 40)
-
-
-@pytest.mark.usefixtures("home")
-@pytest.mark.xfail(
-    raises=AssertionError,
-    reason="Reading and replacing settings.json takes a millisecond, and has no lock. If "
-    "anybody ever loses a setting to that: flock a file beside it in save_changes().",
-)
-def test_two_programs_can_save_in_the_same_millisecond(monkeypatch: pytest.MonkeyPatch) -> None:
-    before, load = settings.load(), settings.load
-    other = threading.Thread(
-        target=lambda: settings.save_changes(before, replace(before, volume=85))
-    )
-
-    def slow_load() -> Settings:
-        now = load()
-        if threading.current_thread() is not other and other.ident is None:
-            other.start()
-            other.join(0.5)  # With a lock, it waits for its turn.
-        return now
-
-    monkeypatch.setattr(settings, "load", slow_load)
-    settings.save_changes(before, replace(before, sharp=False))
-    other.join()
-    assert (load().volume, load().sharp) == (85, False)
+    # Kept: nothing moves any more. Otherwise, the TV goes back.
+    settings.change(**current.trial)
+    current.trial = {}
+    assert not current.signal_moved()
+    settings.change(signal=TvSignal())
+    monkeypatch.setattr(session, "MOVE_SECONDS", 0)
+    assert current._signal_settled.seconds > 0
+    assert not current.signal_moved()
+    current.trial = {"signal": TvSignal()}
+    assert current.signal_moved()
 
 
 def test_moving_the_signal_never_removes_the_modes_first(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1000,7 +948,7 @@ def test_sound_goes_to_the_chosen_output_of_the_pc(
     monkeypatch.setattr(session, "RetroArch", FakeGame)
     monkeypatch.setattr(session, "pc_sinks", lambda: {"speakers": "Speakers"})
     monkeypatch.setattr(FakeGame, "made", [])
-    settings.save(replace(settings.load(), pc_sink=chosen))
+    settings.change(pc_sink=chosen)
     current = Session(FakeOutput())
     current.start()
     assert bool(current.warnings) == warned
@@ -1090,12 +1038,12 @@ def test_a_game_starts_with_the_cheats_that_were_on(
     lacking = "[libretro ERROR] [FBNeo] ROM at index 0 with name a.bin and CRC 0x1 is required\n"
     for log, fine in ((lacking, False), ("", True)):
         monkeypatch.setattr(FakeGame, "log", log)
-        current.timings.pop(arcade.key, None)
+        TIMINGS.change(lambda _: {})
         current.launch(PreparedCore(arcade), [], lambda: False, lambda _: None)
         problem = current.finish(arcade)
         assert (problem is None) == fine, problem
         assert fine or "a.bin" in str(problem)
-        assert (arcade.key in current.timings) == fine
+        assert (arcade.key in TIMINGS.now()) == fine
 
     # Without the in-game menu nobody could switch a cheat off: there are none.
     cheats.write_on(current.library.states(game.system), game.name, ["AAAA"])
@@ -1107,48 +1055,37 @@ def test_a_game_starts_with_the_cheats_that_were_on(
 
 
 @pytest.mark.usefixtures("home")
-def test_the_player_sets_the_tvs_volume_and_mutes_it(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_tvs_sound_follows_the_volume_until_it_is_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     heard: list[float] = []
     monkeypatch.setattr(audio, "_set_volume", lambda _sink, volume: heard.append(volume))
     current = Session(FakeOutput())
     current.start()
-    # The fixture plays through the PC: the TV has no volume to set.
-    assert current.turn_volume(1) == current.mute() == session.NO_TV_SOUND
-    assert (current.settings.volume, current.muted, heard) == (100, False, [])
+    current.adjust()
+    assert heard == []  # The fixture plays through the PC: the TV has no volume to set.
+
+    def sounds(**changes: Any) -> float:
+        settings.change(**changes)
+        current.adjust()
+        return heard[-1]
 
     current.audio.sink = "tv"
-    assert current.turn_volume(1) == "Volume 105%"
-    assert current.turn_volume(-3) == "Volume 90%"
-    assert heard == [1.05, 0.9]
-    assert settings.load().volume == 100  # Not saved until `keep`.
-    assert current.mute() == "Sound off"
-    assert heard[-1] == 0
-    current.choose(signal=TvSignal(3, 0))
-    assert heard[-1] == 0  # Another setting does not bring the sound back.
-    assert current.mute() == "Volume 90%"
-    assert heard[-1] == 0.9
-    # Turning the volume brings the sound back as well.
+    assert sounds(volume=90) == 0.9
     current.mute()
-    assert current.turn_volume(1) == "Volume 95%"
-    assert (current.muted, heard[-1]) == (False, 0.95)
-    assert current.keep() is None
-    assert settings.load().volume == 95
-    # It stops at the ends.
-    for _ in range(30):
-        current.turn_volume(1)
-    assert current.turn_volume(1) == "Volume 150%"
-    for _ in range(40):
-        current.turn_volume(-1)
-    assert current.turn_volume(-1) == "Volume 10%"
-    # The window sets another volume: that is heard, also when the sound was off.
-    assert current.keep() is None
+    assert sounds() == 0
+    assert sounds(direct=False) == 0  # Another setting does not bring the sound back.
     current.mute()
-    settings.save(replace(settings.load(), direct=False))
-    current.reload()
-    assert (current.muted, heard[-1]) == (True, 0)
-    settings.save(replace(settings.load(), volume=60))
-    current.reload()
-    assert (current.muted, heard[-1]) == (False, 0.6)
+    assert sounds() == 0.9
+    # Whoever changes the volume wants to hear something. That holds for the old one, too.
+    current.mute()
+    assert sounds() == 0
+    assert sounds(volume=60) == 0.6
+    assert sounds(volume=90) == 0.9
+    # A program is started for each, so the same volume is not set again.
+    count = len(heard)
+    assert sounds() == 0.9
+    assert len(heard) == count
 
 
 def test_stage_overscan_inset_centers_within_picture_area() -> None:

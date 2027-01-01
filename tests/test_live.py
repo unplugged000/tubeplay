@@ -150,7 +150,7 @@ def test_the_game_list_makes_way_for_new_code_only_when_asked_to(
 ) -> None:
     def run(chosen: Settings, *, new: bool = True, pattern: bool = False) -> str | None:
         app = make_app(tmp_path, Clock(), [])
-        app.session.settings = chosen
+        vars(app.session)["settings"] = chosen
         app.code = SimpleNamespace(ready=lambda: (("a", 1, 1),) if new else None)  # type: ignore[assignment]
         app.pattern = pattern
         monkeypatch.setattr(app, "draw", lambda: None)
@@ -166,7 +166,7 @@ def test_the_game_list_makes_way_for_new_code_only_when_asked_to(
 def test_relaunch_takes_the_new_code_along(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def play(chosen: Settings) -> tuple[int, str | None]:
         app = make_app(tmp_path, Clock(), [])
-        app.session.settings = chosen
+        vars(app.session)["settings"] = chosen
         app.code = SimpleNamespace(ready=lambda: (("a", 1, 1),))  # type: ignore[assignment]
         ran: list[Game] = []
 

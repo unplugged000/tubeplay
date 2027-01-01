@@ -26,12 +26,12 @@ for _name in ("DISPLAY", "WAYLAND_DISPLAY"):
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tubeplay.base import settings  # noqa: E402
+from tubeplay.base import paths, settings  # noqa: E402
 from tubeplay.base.timing import TvSignal  # noqa: E402
 from tubeplay.games import states  # noqa: E402
 from tubeplay.games.core_options import LiveOption  # noqa: E402
 from tubeplay.games.library import Game, Library  # noqa: E402
-from tubeplay.games.records import Lists  # noqa: E402
+from tubeplay.games.records import LISTS, Lists  # noqa: E402
 from tubeplay.games.systems import BY_FOLDER  # noqa: E402
 from tubeplay.play import failures  # noqa: E402
 from tubeplay.play.overlay import OVERLAY_H, OVERLAY_W  # noqa: E402
@@ -107,15 +107,14 @@ class Pictures:
         for number in range(1, 41):
             (out / f"library/roms/nintendo_n64/Game {number:02} (USA).z64").touch()
         self.library = Library(out / "library")
+        paths.LISTS = out / "lists.json"  # Not the player's.
 
     def browser(self, *actions: Action) -> Browser:
-        lists = Lists([FAVORITE], [FAVORITE])
+        LISTS.change(lambda _: Lists((FAVORITE,), (FAVORITE,)))
         sound = {Setting.VOLUME: "100%", Setting.SOUND: "On"}
         browser = Browser(
             self.library,
-            lists,
             tv.VISIBLE_ROWS,
-            save=lambda _: None,
             values=lambda: sound,
             filters=lambda: {"sega_smd": settings.Filter.GENESIS_NOTCH_LOW},
             emulators=lambda: {"nintendo_n64": "gopher64"},

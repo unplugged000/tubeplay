@@ -27,7 +27,7 @@ below its own, and `crt`, `input` and `games` do not import each other.
 | `games/` | What can be played, and what each game needs | `systems.py`, `library.py`, `archives.py` (cartridge games in zips), `cores.py`, `option_lists.py` (which core options), `core_options.py`, `cheats.py`, `states.py` (save state slots), `records.py` (Favorites, Recents, timings), `recomps.py` (which ones, and what each needs), `gopher64.py` (the second Nintendo 64 emulator), `originals.py` (finds the player's copies), `portmaster.py` (PortMaster's `x86_64` ports) |
 | `input/` | Controllers | `evdev.py`, `controllers.py`, `pads.py` (a process of its own, because a Bluetooth controller can block for seconds), `gptokeyb.py` (controller to keyboard, for ports) |
 | `crt/` | The TV | `edid.py`, `connectors.py`, `display.py` (GNOME), `outputs.py`, `helper.py` (runs as root, and alone), `picture.py`, `audio.py` |
-| `base/` | What all of them share | `paths.py`, `settings.py`, `timing.py` (CRT modes), `lines.py`, `sdl.py` |
+| `base/` | What all of them share | `paths.py`, `store.py` (files that both programs change), `settings.py`, `timing.py` (CRT modes), `lines.py`, `sdl.py` |
 
 `tubeplay/data/` has the shaders ([ADR 0006](adr/0006-analog-filters-in-a-pass-of-their-own.md))
 and the arcade database.
@@ -64,7 +64,7 @@ These look for what types and linters cannot see:
 | `tests/test_properties.py` | Tries random values and orders of buttons |
 | `tests/test_faults.py` | Lets each step of a session fail once. The TV must end switched off. A new call to another program or to GNOME needs a stand-in in `tests/world.py` |
 | `tests/test_window.py` | Runs the real PC app on a display that nobody sees |
-| `tests/native/test_tvborrow_orders.c`, `tests/test_settings_orders.py` | Try every order of events between two programs |
+| `tests/native/test_tvborrow_orders.c` | Tries every order of events between two programs |
 | `tests/native/` | Runs the C code with ASan and UBSan |
 
 ### Where a fact goes
@@ -86,8 +86,8 @@ A fact that is written down twice drifts apart, and prose does not fail. So:
 ### When programs depend on each other
 
 A test of one program passes while the two together fail. So when a change adds a
-message, a timeout or a file that two programs share, add it to one of the tests that
-try every order, or write another one like them:
+message, a timeout or a file that two programs share, add it to the test that tries
+every order, or write another one like it:
 
 - The program under test is the real code. Only the other side is a stand-in.
 - The stand-in follows the other side's source, and a message can arrive late.

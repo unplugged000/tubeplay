@@ -57,9 +57,6 @@ ADJUST_SECONDS = 0.25
 # back 0.3 seconds after the game started. See `_give_sound`.
 SILENT_SECONDS = 3.0
 MOVE_SECONDS = 1.0
-# One press of a volume button on the controller, in percent.
-VOLUME_STEP = 5
-NO_TV_SOUND = "The sound comes from the PC"
 HOTPLUG_SECONDS = 1.0
 # A large game loads before its first picture.
 LEASE_SECONDS = 25.0
@@ -399,15 +396,25 @@ def picture_for(
     return replace(picture, sharp=chosen.sharp, filter=analog, scaler=scaler)
 
 
+class Settled[T]:
+    """Tells whether a value has stayed as it is for a while."""
+
+    def __init__(self, seconds: float, value: T) -> None:
+        self.seconds, self.value, self.since = seconds, value, -seconds
+
+    def __call__(self, value: T) -> bool:
+        now = time.monotonic()
+        if value != self.value:
+            self.value, self.since = value, now
+        return now - self.since >= self.seconds
+
+
 class Session:
     """Start and stop the TV, and run games on it."""
 
     def __init__(self, output: Output | None = None) -> None:
-        # `saved` is what the file had when this session last read or wrote it.
-        self.settings = self.saved = settings.load()
         self.library = Library(Path(self.settings.library).expanduser())
         self.cores = Cores()
-        self.timings = records.load_timings()
         self.simulated = bool(os.environ.get("TUBEPLAY_SIMULATED"))
         self.output: Output = output or (SimulatedOutput() if self.simulated else TvOutput())
         self.audio = TvAudio()
@@ -428,8 +435,11 @@ class Session:
         # Until when to look for the sound of a recomp, and when to look next.
         self.stream_until = self.stream_look = 0.0
         self.overlay: Overlay | None = None
+        # A signal that the player tries on the TV, by the name of its setting.
+        self.trial: dict[str, Any] = {}
+        # The one that the TV has, and whether the player still changes it in the PC app.
         self.signals = self._signals()
-        self.move_at = 0.0
+        self._signal_settled = Settled(MOVE_SECONDS, self.signals)
         self.playing: Game | None = None
         # The cheats of the game that runs, and the codes of those that are on.
         self.cheats: list[cheats.Cheat] = []
@@ -437,40 +447,19 @@ class Session:
         self.core_title = ""
         # Its core options, as they were at the start. Only a cable filter is kept current.
         self.choices: dict[str, str] = {}
-        self.adjust_at: float | None = None
+        # Where that game's picture is, and whether the player still changes that.
+        self.placed: tuple[Area, Picture] | None = None
+        self._picture_settled = Settled[object](ADJUST_SECONDS, None)
         self.warnings: list[str] = []
         # Why the last game had to run the slower way, or None.
         self.slow: str | None = None
-        # The player switched the TV's sound off. See `mute`.
-        self.muted = False
+        # The volume at which the player switched the TV's sound off. See `mute`.
+        self.muted_at: int | None = None
 
-    def reload(self) -> None:
-        """Apply the settings that do not need a new EDID."""
-        before = self.settings.volume
-        self.settings = self.saved = settings.load()
-        # Whoever changes the volume wants to hear something.
-        self.muted = self.muted and self.settings.volume == before
-        self._sound()
-        self.adjust_at = time.monotonic() + ADJUST_SECONDS
-        self.move_at = time.monotonic() + MOVE_SECONDS
-
-    def choose(self, **changes: Any) -> None:
-        """Try settings that the player chose on the TV. `keep` saves them."""
-        self.settings = replace(self.settings, **changes)
-        self._sound()
-        self.move_at = 0.0  # The player has settled: a button said so.
-
-    def choose_filter(self, system: System, chosen: Filter) -> None:
-        """Give a system an analog filter. A game that runs shows it at once. `keep` saves it."""
-        filters = {**self.settings.filters, system.folder: chosen}
-        kept = {folder: one for folder, one in filters.items() if one is not Filter.OFF}
-        self.choose(filters=kept)
-        self.adjust_at = time.monotonic()
-
-    def choose_scaler(self, chosen: Scaler) -> None:
-        """Choose how full-screen handheld pictures scale. A game that runs shows it at once."""
-        self.choose(handheld_scaler=chosen)
-        self.adjust_at = time.monotonic()
+    @property
+    def settings(self) -> Settings:
+        """Return the player's settings as they are now."""
+        return settings.load()
 
     def handheld_unscaled_reason(self, game: Game) -> str:
         """Return why a running handheld game is not upscaled vertically, or empty if it is."""
@@ -482,60 +471,36 @@ class Session:
         area = place_area(self.settings.area, mode.width, mode.lines)
         return handheld_unscaled_reason(self.settings, game.system, area.height, self.choices)
 
-    def switch_emulator(self, system: System) -> None:
-        """Give a system its other emulator. `keep` saves it."""
-        chosen = dict(self.settings.emulators)
-        if not chosen.pop(system.folder, ""):
-            chosen[system.folder] = EMULATORS[system.folder][1].emulator
-        self.choose(emulators=chosen)
-
     def in_emulator(self, game: Game) -> Game:
         """Return a game with the emulator that the player chose for its system."""
         if not self.settings.emulators.get(game.system.folder):
             return game
         return replace(game, system=EMULATORS[game.system.folder][1])
 
-    def _sound(self) -> None:
+    @property
+    def muted(self) -> bool:
+        """Whether the TV's sound is off. Whoever changes the volume wants to hear something."""
+        return self.muted_at == self.settings.volume
+
+    def mute(self) -> None:
+        """Switch the TV's sound off, or on again. It lasts until Stop at most."""
+        self.muted_at = None if self.muted else self.settings.volume
+
+    def _follow_volume(self) -> None:
+        if not self.muted:
+            self.muted_at = None  # Coming back to that volume later must not mute it again.
         self.audio.set_volume(0 if self.muted else self.settings.volume)
 
-    def turn_volume(self, steps: int) -> str:
-        """Make the TV louder or quieter. Return what to tell the player.
-
-        `keep` saves the new volume.
-        """
-        if self.audio.sink is None:
-            return NO_TV_SOUND
-        low, high = settings.VOLUME
-        volume = min(high, max(low, self.settings.volume + steps * VOLUME_STEP))
-        self.muted = False
-        self.choose(volume=volume)
-        return f"Volume {volume}%"
-
-    def mute(self) -> str:
-        """Switch the TV's sound off, or on again. Return what to tell the player.
-
-        It lasts until Stop at most. It is not a setting.
-        """
-        if self.audio.sink is None:
-            return NO_TV_SOUND
-        self.muted = not self.muted
-        self._sound()
-        return "Sound off" if self.muted else f"Volume {self.settings.volume}%"
-
-    def keep(self) -> str | None:
-        """Save what the player chose. Return what went wrong, if anything."""
-        try:
-            self.settings = self.saved = settings.save_changes(self.saved, self.settings)
-        except OSError as error:
-            return f"The setting could not be saved.\n\n{error}"
-        return None
+    def _signals(self) -> tuple[TvSignal, TvSignal | None]:
+        chosen = replace(self.settings, **self.trial)
+        return chosen.signal, chosen.signal_50
 
     def signal_moved(self) -> bool:
-        """Return whether the player chose another signal position, and settled on it."""
-        return self._signals() != self.signals and time.monotonic() >= self.move_at
-
-    def _signals(self) -> tuple[TvSignal, TvSignal | None]:
-        return self.settings.signal, self.settings.signal_50
+        """Return whether the TV should get another signal position now."""
+        wanted = self._signals()
+        # A button on the TV said so, or the player has stopped clicking in the PC app.
+        settled = self._signal_settled(wanted) or bool(self.trial)
+        return settled and wanted != self.signals
 
     def move_signal(self) -> None:
         """Send the signal from its new position, with the modes that the Library needs now.
@@ -574,17 +539,17 @@ class Session:
         return self.cable_filter_on() != before
 
     def adjust(self) -> bool:
-        """Show changed picture settings in the running game, once they settle.
+        """Bring the sound and the running game to what the settings say now.
 
         Return whether the core's own cable filter went on or off.
         """
+        self._follow_volume()
         self._give_sound()
         if isinstance(self.game, Stage):
             self.game.tick()
             self._send_sound(self.game)
         heard = self._hear_cable_filter()
-        if heard or (self.adjust_at is not None and time.monotonic() >= self.adjust_at):
-            self._place()
+        self._place(at_once=heard)
         return heard
 
     def _give_sound(self) -> None:
@@ -617,20 +582,30 @@ class Session:
         if process is not None and send_streams(process, sink):
             self.stream_until = 0.0
 
-    def _place(self) -> None:
-        self.adjust_at = None
-        if self.game is not None and self.playing is not None:
-            mode = self.game.launch.mode
-            area = place_area(self.settings.area, mode.width, mode.lines)
-            picture = picture_for(self.settings, self.playing, area.height, self.choices)
-            game_area = (
-                stage_area(area, self.game.launch.spec) if isinstance(self.game, Stage) else area
-            )
-            self.game.place(game_area, picture)
-            if self.overlay is not None:
-                self.overlay.set_rects(area, capture_area(area, picture))
+    def show_choice(self) -> None:
+        """Let the player hear and see at once what they have just chosen on the TV."""
+        self._follow_volume()
+        self._place(at_once=True)
 
-    def start(self, *, need_games: bool = True) -> None:
+    def _place(self, *, at_once: bool) -> None:
+        """Show changed picture settings in the running game, `at_once` or once they settle."""
+        if self.game is None or self.playing is None:
+            return
+        mode = self.game.launch.mode
+        area = place_area(self.settings.area, mode.width, mode.lines)
+        picture = picture_for(self.settings, self.playing, area.height, self.choices)
+        settled = self._picture_settled((area, picture)) or at_once
+        if not settled or self.placed == (area, picture):
+            return
+        self.placed = area, picture
+        game_area = (
+            stage_area(area, self.game.launch.spec) if isinstance(self.game, Stage) else area
+        )
+        self.game.place(game_area, picture)
+        if self.overlay is not None:
+            self.overlay.set_rects(area, capture_area(area, picture))
+
+    def start(self, *, need_games: bool = True, sound: bool = True) -> None:
         """Switch the TV on in the TV browser's mode."""
         if self.library.root == settings.DEFAULT_LIBRARY:
             self.library.create_folders()
@@ -641,7 +616,7 @@ class Session:
             self.output.start(self.modes, menu_mode)
             self.awake.start()
             self.unlocked.start()
-            if not self._start_audio():
+            if sound and not self._start_audio():
                 self.warnings.append("No sound output on the TV. Sound stays on the PC.")
             chosen = self.settings.pc_sink
             if self.settings.audio is Audio.PC and chosen and not self.simulated:
@@ -658,12 +633,10 @@ class Session:
         """Return the modes for the Library and the TV, as both are now."""
         chosen = self.settings
         slow = slow_timing(chosen.limits)
-        wanted = [MENU_TIMING, *all_timings(self.library, self.timings)]
+        wanted = [MENU_TIMING, *all_timings(self.library, records.TIMINGS.now())]
         # Also without a 50 Hz game in the Library: the test pattern needs the mode.
         wanted += [slow] if slow else []
-        return plan_modes(
-            wanted, chosen.limits, chosen.width, CAPACITY, chosen.signal, chosen.signal_50
-        )
+        return plan_modes(wanted, chosen.limits, chosen.width, CAPACITY, *self._signals())
 
     def _plan(self) -> CrtMode:
         """Choose the modes for the Library and the TV. Return the TV browser's mode."""
@@ -781,7 +754,7 @@ class Session:
 
     def recorded(self, game: Game) -> GameTiming | None:
         """Return the timing that the game's core reported. It holds in no other emulator."""
-        return None if game.system.emulator else self.timings.get(game.key)
+        return None if game.system.emulator else records.TIMINGS.now().get(game.key)
 
     def timing_of(self, game: Game, choices: Mapping[str, str] | None = None) -> GameTiming:
         """Return the rate and the lines that a game gets, inside the TV's limits."""
@@ -853,6 +826,7 @@ class Session:
         mode = self._mode_to_play(game, self.choices)
         area = place_area(self.settings.area, mode.width, mode.lines)
         picture = picture_for(self.settings, game, area.height, self.choices)
+        self.placed = area, picture
         overlay_path = self._open_overlay(area, picture)
         if overlay_path is not None and game.system.offered:
             saved, _ = core_options.saved_map(game, core_title)
@@ -903,6 +877,7 @@ class Session:
         mode = self._mode_to_play(game)
         area = place_area(self.settings.area, mode.width, mode.lines)
         picture = picture_for(self.settings, game, area.height)
+        self.placed = area, picture
         launch = StageLaunch(
             spec=spec,
             mode=mode,
@@ -996,10 +971,9 @@ class Session:
         """Remember what the game left behind. A full disk must not end the session."""
         # A rate that came from a core option says nothing about the game itself.
         stated = core_options.stated_rate(game.system, self.choices) is not None
-        if timing is not None and not stated and self.timings.get(game.key) != timing:
-            self.timings[game.key] = timing
+        if timing is not None and not stated:
             with contextlib.suppress(OSError):  # The core reports it again next time.
-                records.save_timings(self.timings)
+                records.TIMINGS.change(lambda timings: timings | {game.key: timing})
         with contextlib.suppress(OSError):  # The defaults are only tidied away.
             core_options.forget_defaults(game.system)
 
@@ -1091,9 +1065,8 @@ def check_signal() -> int:
     refuses an output that offers any mode of the driver's own.
     """
     session = Session()
-    session.settings = replace(session.settings, audio=Audio.PC)
     try:
-        session.start(need_games=False)
+        session.start(need_games=False, sound=False)
     except SessionError as error:
         print(f"The signal is not ready: {error}")
         print("Leave the TV unplugged. Step 2 of docs/hardware-check.md says what to do.")

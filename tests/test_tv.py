@@ -12,13 +12,14 @@ from typing import Any
 import pytest
 
 from tests.test_controllers import XPAD, XPAD_SDL
-from tubeplay.base import sdl
+from tubeplay.base import paths, sdl, settings
 from tubeplay.games.library import Game, Library
-from tubeplay.games.records import Lists
+from tubeplay.games.records import LISTS, Lists
 from tubeplay.games.systems import BY_FOLDER
 from tubeplay.input.controllers import from_sdl
 from tubeplay.input.evdev import EV_ABS, EV_KEY, Event
 from tubeplay.input.pads import Pad
+from tubeplay.play.session import Session
 from tubeplay.screens import icons, tv
 from tubeplay.screens.browser import REMOVE_AGAIN, Action, Browser, Change, Row, Setting
 
@@ -220,7 +221,7 @@ def test_a_name_too_long_for_its_row_slides_through_it(tmp_path: Path) -> None:
     (tmp_path / "roms/nintendo_snes").mkdir(parents=True)
     for name in (LONG, "A Short One"):
         (tmp_path / f"roms/nintendo_snes/{name}.sfc").touch()
-    browser = Browser(Library(tmp_path), Lists(), save=lambda _: None)
+    browser = Browser(Library(tmp_path))
     for action in (Action.DOWN, Action.DOWN, Action.CONFIRM, Action.DOWN):
         browser.act(action)
     assert browser.selected is not None
@@ -259,7 +260,7 @@ def test_a_name_too_long_for_its_row_slides_through_it(tmp_path: Path) -> None:
 def test_the_tags_of_a_name_are_what_stands_in_brackets_at_its_end(
     tmp_path: Path, label: str, name: str, tags: str
 ) -> None:
-    browser = Browser(Library(tmp_path), Lists(), save=lambda _: None)
+    browser = Browser(Library(tmp_path))
     game = Game(BY_FOLDER["nintendo_snes"], Path(f"{label}.sfc"), label)
     line = tv.line_of(browser, Row(label, game), chosen=False)
     assert (line.name, line.tags) == (name, tags)
@@ -292,8 +293,8 @@ def test_the_last_line_names_the_buttons_that_are_not_found_by_trying(tmp_path: 
         (tmp_path / f"roms/nintendo_snes/{name}.sfc").touch()
     for number in range(20):
         (tmp_path / f"roms/sega_smd/Game {number:02}.md").touch()
-    lists = Lists(["nintendo_snes/Alpha.sfc"], ["nintendo_snes/Beta.sfc"])
-    browser = Browser(Library(tmp_path), lists, visible=tv.VISIBLE_ROWS, save=lambda _: None)
+    LISTS.change(lambda _: Lists(("nintendo_snes/Alpha.sfc",), ("nintendo_snes/Beta.sfc",)))
+    browser = Browser(Library(tmp_path), visible=tv.VISIBLE_ROWS)
     screen: Any = Pictures()
     session: Any = None
 
@@ -351,8 +352,8 @@ def test_a_list_with_two_emulators_has_the_lines_of_every_other_list(tmp_path: P
     for number in range(20):
         (tmp_path / f"roms/nintendo_n64/Game {number:02}.z64").touch()
     chosen: dict[str, str] = {}
-    lists = Lists(["nintendo_n64/Game 00.z64"])
-    browser = Browser(Library(tmp_path), lists, visible=tv.VISIBLE_ROWS, emulators=lambda: chosen)
+    LISTS.change(lambda _: Lists(("nintendo_n64/Game 00.z64",)))
+    browser = Browser(Library(tmp_path), visible=tv.VISIBLE_ROWS, emulators=lambda: chosen)
     screen: Any = Pictures()
     session: Any = None
 
@@ -477,58 +478,41 @@ def test_left_and_right_repeat_slowly_on_a_setting(inputs: tv.Inputs) -> None:
     assert inputs.wait(0.3) == ([], False)
 
 
-class Sound:
-    """A session, as far as the Audio list needs one."""
-
-    def __init__(self) -> None:
-        self.settings = SimpleNamespace(volume=100)
-        self.audio = SimpleNamespace(sink="tv")
-        self.muted = False
-        self.kept: list[int] = []
-        self.full = False
-
-    def turn_volume(self, steps: int) -> str:
-        self.settings.volume = min(150, self.settings.volume + 5 * steps)
-        self.muted = False
-        return f"Volume {self.settings.volume}%"
-
-    def mute(self) -> str:
-        self.muted = not self.muted
-        return "Sound off"
-
-    def keep(self) -> str | None:
-        if self.full:
-            return "The disk is full"
-        self.kept.append(self.settings.volume)
-        return None
-
-
 def test_a_volume_chosen_on_the_tv_is_saved(monkeypatch: pytest.MonkeyPatch) -> None:
     told: list[int] = []
-    sound = Sound()
-    monkeypatch.setattr(tv, "report_settings", lambda: told.append(sound.kept[-1]))
+    heard: list[int] = []
+    monkeypatch.setattr(tv, "report_settings", lambda: told.append(settings.load().volume))
     app = tv.TvApp.__new__(tv.TvApp)
-    app.session = sound  # type: ignore[assignment]
+    app.session = sound = Session.__new__(Session)
+    sound.audio = SimpleNamespace(sink="tv", set_volume=heard.append)  # type: ignore[assignment]
+    sound.muted_at = sound.game = None
     louder, quieter = Change(Setting.VOLUME, 1), Change(Setting.VOLUME, -1)
     assert app._values() == {Setting.VOLUME: "100%", Setting.SOUND: "On"}
     app._change(Change(Setting.VOLUME, 0))  # The button that confirms changes no volume.
-    assert sound.kept == []
-    app._change(louder)
-    app._change(louder)
+    assert told == []
+    for _ in range(2):
+        assert app._change(louder) is None
     assert app._values()[Setting.VOLUME] == "110%"
-    assert sound.kept == told == [105, 110]
-    # Sound that is off is no setting, and a volume at its end has not changed.
+    assert told == [105, 110]
+    # Sound that is off is no setting.
     for step in (0, 1):
         app._change(Change(Setting.SOUND, step))
         assert app._values()[Setting.SOUND] == ("On" if step else "Off")
-    sound.settings.volume = 150
+        assert heard[-1] == (110 if step else 0)
+    # Turning the volume brings the sound back, also at its end, where the volume stays.
+    settings.change(volume=150)
+    app._change(Change(Setting.SOUND, 0))
     app._change(louder)
-    assert sound.kept == told == [105, 110]
-    # A volume that cannot be saved still sounds, and the PC app does not hear of it.
-    sound.full = True
-    app._change(quieter)
-    assert app._values()[Setting.VOLUME] == "145%"
-    assert sound.kept == told == [105, 110]
+    assert app._values() == {Setting.VOLUME: "150%", Setting.SOUND: "On"}
+    assert (told, heard[-1]) == ([105, 110], 150)
+
+    def full(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(paths, "write_atomic", full)
+    assert "No space left" in str(app._change(quieter))
+    assert app._values()[Setting.VOLUME] == "150%"
+    assert told == [105, 110]
     # With the sound on the PC, the Audio list has nothing to show.
     sound.audio.sink = None
     assert app._values() == {}

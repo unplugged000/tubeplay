@@ -15,7 +15,6 @@ import pytest
 from tubeplay.base import paths
 from tubeplay.games import portmaster
 from tubeplay.games.library import Library
-from tubeplay.games.records import Lists
 from tubeplay.games.systems import PORTS
 from tubeplay.input import gptokeyb
 from tubeplay.play.stage import StageSpec
@@ -292,7 +291,7 @@ def test_install_uninstall_and_browser_scanning(
     assert games[0].title == "L'Abbaye des Morts"
     assert games[0].key == "ports/Abbaye.sh"
 
-    browser = Browser(library, Lists(), save=lambda _: None)
+    browser = Browser(library)
     assert "Ports" in [r.label for r in browser.page.rows]
     while browser.selected is not None and browser.selected.label != "Ports":
         browser.act(Action.DOWN)

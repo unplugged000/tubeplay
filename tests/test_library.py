@@ -16,7 +16,6 @@ from tubeplay.games.library import (
     game_timing,
     is_european,
 )
-from tubeplay.games.records import MAX_RECENTS, Lists, load_timings, save_timings
 from tubeplay.games.systems import BY_FOLDER, RECOMPS, SYSTEMS
 
 
@@ -251,33 +250,6 @@ def test_which_names_mean_50_hz() -> None:
     assert is_european("Game (Europe, Brazil)")
     for regions in ("Brazil", "USA, Brazil", "USA, Europe, Brazil"):
         assert not is_european(f"Game ({regions})")
-
-
-def test_lists(tmp_path: Path) -> None:
-    lists = Lists()
-    assert not lists.group_favorites
-    assert lists.add_favorite("a")
-    assert not lists.add_favorite("a")
-    for number in range(MAX_RECENTS + 5):
-        lists.played(str(number))
-    lists.played("20")
-    assert lists.recents[0] == "20"
-    assert len(lists.recents) == MAX_RECENTS
-    lists.group_favorites = True
-    lists.save(tmp_path / "lists.json")
-    assert Lists.load(tmp_path / "lists.json") == lists
-    lists.remove("favorites", "a")
-    assert lists.favorites == []
-    (tmp_path / "lists.json").write_text('{"favorites": ["a"], "group_favorites": "yes"}')
-    assert Lists.load(tmp_path / "lists.json") == Lists(["a"], [], False)
-    (tmp_path / "lists.json").write_text("[]")
-    assert Lists.load(tmp_path / "lists.json") == Lists()
-
-
-def test_timing_record(tmp_path: Path) -> None:
-    timings = {"a/b.zip": GameTiming(55.5, 224)}
-    save_timings(timings, tmp_path / "t.json")
-    assert load_timings(tmp_path / "t.json") == timings
 
 
 def test_system_table_is_consistent() -> None:

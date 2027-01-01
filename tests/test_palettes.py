@@ -1,15 +1,13 @@
 """The color schemes: legible, tried as the cursor moves, and kept only when confirmed."""
 
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
-from tubeplay.base import settings
+from tubeplay.base import paths, settings
 from tubeplay.base.settings import Scheme, Settings
 from tubeplay.games.library import Library
-from tubeplay.games.records import Lists
+from tubeplay.play.session import Session
 from tubeplay.screens import icons, tv
 from tubeplay.screens.browser import Action, Browser
 from tubeplay.screens.ingame import Canvas, InGameMenu, draw_scroll
@@ -64,20 +62,19 @@ def test_every_scheme_has_colors_and_a_name_of_its_own() -> None:
     assert all(tv.MARGIN_X + 8 * len(look.name) < tv.SWATCH_X for look in PALETTES.values())
 
 
-def test_the_setting_survives_and_an_unknown_scheme_is_the_default(tmp_path: Path) -> None:
-    path = tmp_path / "settings.json"
-    settings.save(Settings(scheme=Scheme.MEGA_DRIVE), path)
-    assert settings.load(path).scheme is Scheme.MEGA_DRIVE
+def test_the_setting_survives_and_an_unknown_scheme_is_the_default() -> None:
+    settings.change(lambda _: Settings(scheme=Scheme.MEGA_DRIVE))
+    assert settings.load().scheme is Scheme.MEGA_DRIVE
     for stored in ('{"scheme": "no-such-console"}', '{"scheme": 3}', "{}"):
-        path.write_text(stored)
-        assert settings.load(path).scheme is Scheme.TUBEPLAY
+        paths.SETTINGS.write_text(stored)
+        assert settings.load().scheme is Scheme.TUBEPLAY
 
 
 @pytest.fixture
 def browser(tmp_path: Path) -> Browser:
     (tmp_path / "roms/nintendo_snes").mkdir(parents=True)
     (tmp_path / "roms/nintendo_snes/Game.sfc").touch()
-    return Browser(Library(tmp_path), Lists(), tv.VISIBLE_ROWS, save=lambda _: None)
+    return Browser(Library(tmp_path), tv.VISIBLE_ROWS)
 
 
 def test_a_scheme_shows_at_once_and_goes_again_unless_confirmed(browser: Browser) -> None:
@@ -112,25 +109,14 @@ def test_a_confirmed_scheme_is_saved_and_told_to_the_setup_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     told: list[Scheme] = []
-    monkeypatch.setattr(tv, "report_settings", lambda: told.append(kept[-1]))
-    kept: list[Scheme] = []
-    problem: list[str | None] = [None]
-
-    def keep() -> str | None:
-        if problem[0] is None:
-            kept.append(session.settings.scheme)
-        return problem[0]
-
-    session: Any = SimpleNamespace(settings=Settings(), keep=keep)
-    session.choose = lambda scheme: setattr(session, "settings", Settings(scheme=scheme))
+    monkeypatch.setattr(tv, "report_settings", lambda: told.append(settings.load().scheme))
     app = tv.TvApp.__new__(tv.TvApp)
-    app.session = session
-    assert app._choose_scheme(Scheme.N64) is None
-    assert (kept, told) == ([Scheme.N64], [Scheme.N64])
+    app.session = session = Session.__new__(Session)
+    monkeypatch.setattr(session, "show_choice", lambda: None)
+    for _ in range(2):  # The second time changes nothing.
+        assert app._choose_scheme(Scheme.N64) is None
+        assert told == [Scheme.N64]
     assert app._look() is PALETTES[Scheme.N64]
-    problem[0] = "The disk is full"
-    assert app._choose_scheme(Scheme.NES) == "The disk is full"
-    assert len(told) == 1
 
 
 @pytest.mark.parametrize("scheme", Scheme)

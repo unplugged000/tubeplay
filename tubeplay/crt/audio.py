@@ -159,6 +159,8 @@ class TvAudio:
         self.sink: str | None = None
         self.sink_id = 0
         self.previous_volume: float | None = None
+        # The output whose volume was set last, and to what.
+        self.volume: tuple[int, int] | None = None
 
     def start(self, volume: int, timeout: float = 5.0) -> bool:
         """Open the output. The driver needs a moment after the TV appears."""
@@ -189,7 +191,8 @@ class TvAudio:
 
     def set_volume(self, percent: int) -> None:
         """Set the output's level. Linux starts a new output at 40%, or -24 dB."""
-        if self.sink is not None:
+        if self.sink is not None and self.volume != (self.sink_id, percent):
+            self.volume = self.sink_id, percent
             _set_volume(self.sink_id, percent / 100)
 
     def stop(self) -> None:
@@ -198,4 +201,4 @@ class TvAudio:
             _set_volume(self.sink_id, self.previous_volume)
         if self.route is not None:
             _set_profile(self.route.device, self.route.previous)
-        self.route = self.sink = None
+        self.route = self.sink = self.volume = None

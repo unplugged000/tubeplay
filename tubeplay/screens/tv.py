@@ -22,25 +22,27 @@ import textwrap
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tubeplay.base import paths, sdl
+from tubeplay.base import paths, sdl, settings
 from tubeplay.base.settings import (
     CORE_FILTER_ON,
     FILTER_CHOICES,
     RUMBLE,
     SCALER_CHOICES,
+    VOLUME,
     Filter,
     Scaler,
     Scheme,
+    Settings,
 )
 from tubeplay.crt.picture import place_area
 from tubeplay.games import core_options, states
 from tubeplay.games.library import Game
-from tubeplay.games.records import Lists
-from tubeplay.games.systems import RECOMPS, System
+from tubeplay.games.systems import EMULATORS, RECOMPS, System
 from tubeplay.input.pads import Pad, PadClient, Tracker
 from tubeplay.play.overlay import CAPTURE_H, CAPTURE_W, Overlay
 from tubeplay.play.retroarch import RetroArch
@@ -181,8 +183,12 @@ def repeat_pause(action: Action, repeating: float, *, on_setting: bool = False) 
     return 1 / (SLOWEST + (FASTEST - SLOWEST) * part * math.sqrt(part))
 
 
-# One step of the rumble in the in-game menu, in percent.
-RUMBLE_STEP = 10
+# One step of a button, in percent.
+RUMBLE_STEP, VOLUME_STEP = 10, 5
+
+
+def _stepped(now: int, step: int, ends: tuple[int, int]) -> int:
+    return min(ends[1], max(ends[0], now + step))
 
 
 def report(state: str, **details: object) -> None:
@@ -832,9 +838,7 @@ class TvApp:
         self.saver = Saver(session.settings.screen_saver)
         self.browser = Browser(
             session.library,
-            Lists.load(),
             VISIBLE_ROWS,
-            save=self._save_lists,
             values=self._values,
             filters=lambda: session.settings.filters,
             emulators=lambda: session.settings.emulators,
@@ -842,12 +846,6 @@ class TvApp:
         )
         if session.warnings:
             self.browser.message = "\n\n".join(session.warnings)
-
-    def _save_lists(self, lists: Lists) -> None:
-        try:
-            lists.save()
-        except OSError as error:
-            self.browser.message = f"The list could not be saved.\n\n{error}"
 
     def _commands(self) -> bool:
         """Follow the PC app. Return whether to draw again."""
@@ -858,7 +856,6 @@ class TvApp:
                 case "stop":
                     self.stopping = True
                 case "reload":
-                    self.session.reload()
                     self.session.library.reload()
                     self.library_stamp = self.session.library.stamp()
                     self.browser.refresh()
@@ -967,6 +964,7 @@ class TvApp:
             if not self.windowed and self._tv_is_gone():
                 # GNOME has moved the window to the PC's monitor by now.
                 raise SessionError("The TV output was disconnected")
+            self.session.adjust()
             moved = self.session.signal_moved()
             if not self.windowed and (moved or self._slow() != self.session.slow_shown):
                 self._close_window()
@@ -985,9 +983,8 @@ class TvApp:
                 if chosen is Exit.EXIT:
                     return
                 if isinstance(chosen, Change):
-                    self._change(chosen)
+                    self.browser.message = self._change(chosen)
                 if isinstance(chosen, FilterChoice):
-                    # One that cannot be saved still holds until Stop.
                     self.browser.message = self._choose_filter(chosen)
                 if isinstance(chosen, Scheme):
                     self.browser.message = self._choose_scheme(chosen)
@@ -1021,7 +1018,7 @@ class TvApp:
         """Open the screen that places the signal of one kind of mode."""
         chosen = self.session.settings
         place = (chosen.signal_50 if slow else None) or chosen.signal
-        self.tuner = Tuner(place, slow)
+        self.tuner, self.session.trial = Tuner(place, slow), {}
 
     def _follow_tuner(self, tuner: Tuner, actions: list[Action]) -> bool:
         """Do what the player asks on the signal screen. Return whether to draw again."""
@@ -1034,25 +1031,22 @@ class TvApp:
             match request:
                 case Request.APPLY:
                     name = "signal_50" if tuner.slow else "signal"
-                    self.session.choose(**{name: tuner.applied})
+                    self.session.trial = {name: tuner.applied}
                 case Request.KEEP:
-                    self._keep_signal()
+                    # A message is part of the game list.
+                    self.browser.message = self._keep(**self.session.trial)
+                    self.session.trial = {}
+                    if self.browser.message is not None:
+                        self.tuner = None
                     break
                 case Request.KIND if self.session.slow_mode is not None:
                     self._open_tuner(slow=not tuner.slow)
                     break
                 case Request.LEAVE:
-                    self.tuner = None
+                    self.tuner, self.session.trial = None, {}
                     break
         # The seconds that are left count down on the screen.
         return bool(actions or requests) or tuner.deadline is not None
-
-    def _keep_signal(self) -> None:
-        """Save the signal that the player confirmed."""
-        problem = self._keep()
-        if problem is not None:
-            self.browser.message = problem
-            self.tuner = None  # The message is part of the game list.
 
     def _refresh_library(self) -> bool:
         """Rescan the Library when a folder under `roms/` changes on disk."""
@@ -1119,50 +1113,54 @@ class TvApp:
             Setting.SOUND: "Off" if self.session.muted else "On",
         }
 
-    def _change(self, change: Change) -> None:
-        """Change the TV's sound, as the player asked in the Audio list."""
+    def _change(self, change: Change) -> str | None:
+        """Change the TV's sound, as the player asked. Return what went wrong, if anything."""
+        problem = None
         if change.setting is Setting.SOUND:
             self.session.mute()
         elif change.step:
-            before = self.session.settings.volume
-            self.session.turn_volume(change.step)
-            if self.session.settings.volume != before:
-                self._keep()  # A volume that cannot be saved still sounds, until Stop.
-
-    def _keep(self) -> str | None:
-        """Save what the player chose, and tell the PC app. Return what went wrong, if anything."""
-        problem = self.session.keep()
-        if problem is None:
-            report_settings()
+            self.session.muted_at = None
+            now = self.session.settings.volume
+            problem = self._keep(volume=_stepped(now, change.step * VOLUME_STEP, VOLUME))
+        self.session.show_choice()
         return problem
+
+    def _keep(
+        self, update: Callable[[Settings], Settings] | None = None, **values: Any
+    ) -> str | None:
+        """Save what the player chose, and tell the PC app. Return what went wrong, if anything."""
+        before = self.session.settings
+        try:
+            after = settings.change(update, **values)
+        except OSError as error:
+            return f"The setting could not be saved.\n\n{error}"
+        if after != before:
+            self.session.show_choice()
+            report_settings()
+        return None
 
     def _choose_filter(self, choice: FilterChoice) -> str | None:
         """Give a system an analog filter, and save that. Return what went wrong, if anything."""
-        self.session.choose_filter(choice.system, choice.filter)
-        return self._keep()
+        return self._keep(lambda now: now.with_filter(choice.system.folder, choice.filter))
 
     def _choose_scheme(self, scheme: Scheme) -> str | None:
         """Use a color scheme from now on, and save that, as with a filter."""
-        self.session.choose(scheme=scheme)
-        return self._keep()
+        return self._keep(scheme=scheme)
 
     def _switch_emulator(self, system: System) -> str | None:
         """Give a system its other emulator, and save that, as with a filter."""
-        self.session.switch_emulator(system)
+        second = EMULATORS[system.folder][1].emulator
+        problem = self._keep(lambda now: now.with_emulator(system.folder, second))
         self.browser.notice = f"Emulator: {self.browser.emulator()}"
-        return self._keep()
+        return problem
 
     def _choose_rumble(self, step: int) -> str | None:
         """Change how strongly the controllers rumble, and save that, as with a filter.
 
         It holds once the menu is closed.
         """
-        low, high = RUMBLE
-        wanted = min(high, max(low, self.session.settings.rumble + step * RUMBLE_STEP))
-        if wanted == self.session.settings.rumble:
-            return None
-        self.session.choose(rumble=wanted)
-        return self._keep()
+        now = self.session.settings.rumble
+        return self._keep(rumble=_stepped(now, step * RUMBLE_STEP, RUMBLE))
 
     def _menu_settings(self, game: Game) -> list[MenuSetting]:
         """Return tubeplay's settings for the in-game menu. They hold for other games, too.
@@ -1217,8 +1215,7 @@ class TvApp:
         every = list(SCALER_CHOICES)
         at = every.index(self.session.settings.handheld_scaler) + (step or 1)
         chosen = every[at % len(every)]
-        self.session.choose_scaler(chosen)
-        return self._keep()
+        return self._keep(handheld_scaler=chosen)
 
     def _change_menu_setting(self, game: Game, menu: InGameMenu, command: MenuCommand) -> None:
         """Change one of tubeplay's settings, as the player asked in the in-game menu."""
@@ -1234,7 +1231,7 @@ class TvApp:
             case "rumble":
                 problem = self._choose_rumble(command.step)
             case "volume":
-                self._change(Change(Setting.VOLUME, command.step))
+                problem = self._change(Change(Setting.VOLUME, command.step))
             case "sound":
                 self._change(Change(Setting.SOUND, command.step))
         menu.set_settings(self._menu_settings(game))

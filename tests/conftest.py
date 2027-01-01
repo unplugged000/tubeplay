@@ -78,7 +78,9 @@ def no_lost_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[
     """
     # A session of the player's own must not disturb the tests, nor they it.
     monkeypatch.setattr(paths, "TV_LOCK", tmp_path / "tv.lock")
-    # Nor do the cheats and recomps that the player downloaded belong in a test.
+    # Nor do the player's own files belong in a test.
+    for name in ("SETTINGS", "LISTS", "TIMINGS"):
+        monkeypatch.setattr(paths, name, tmp_path / "own" / f"{name.lower()}.json")
     monkeypatch.setattr(paths, "CHEATS", tmp_path / "no cheats")
     monkeypatch.setattr(paths, "RECOMPS", tmp_path / "recomps")
     monkeypatch.setattr(paths, "PORTMASTER", tmp_path / "portmaster")

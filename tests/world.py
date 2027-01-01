@@ -439,8 +439,10 @@ def evening(
 
     def change(**changes: Any) -> Callable[[], None]:
         def apply() -> None:
-            changed = asdict(replace(settings.load(), **changes))
-            paths.SETTINGS.write_text(json.dumps(changed))
+            # As the PC app does it, whose disk never fails here.
+            new = paths.SETTINGS.with_suffix(".new")
+            new.write_text(json.dumps(asdict(replace(settings.load(), **changes))))
+            new.replace(paths.SETTINGS)
             world.commands.append("reload")
 
         return apply
@@ -509,7 +511,8 @@ def evening(
         monkeypatch.setattr(paths, name, home / name.lower())
     # A run that could not switch the TV off keeps its lock, so use a new one.
     monkeypatch.setattr(paths, "TV_LOCK", home / f"lock-{fail_at}-{fault}")
-    paths.TIMINGS.unlink(missing_ok=True)
+    for path in (paths.TIMINGS, paths.LISTS):
+        path.unlink(missing_ok=True)
     monkeypatch.setattr(paths, "NATIVE", home)
     for name in ("tvborrow", "tvlease.so", "tvlease.json", "tvoverlay.so", "tvoverlay.json"):
         (home / name).touch()

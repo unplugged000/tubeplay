@@ -95,7 +95,7 @@ def player(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Player]:
     for name in ("SETTINGS", "CONTROLLERS", "STATE", "RETROARCH", "CORE_OPTIONS"):
         monkeypatch.setattr(paths, name, tmp_path / name.lower())
     (tmp_path / "library/roms").mkdir(parents=True)
-    settings.save(settings.Settings(library=str(tmp_path / "library")))
+    settings.change(lambda _: settings.Settings(library=str(tmp_path / "library")))
     real = subprocess.Popen
     playing: list[Player] = []
 
@@ -225,7 +225,7 @@ def test_50_hz_games_have_a_signal_position_of_their_own(player: Player) -> None
     assert rows["y"].get_value() == -5
     assert settings.load().signal_50 is None
     assert not rows["y"].get_sensitive()
-    window._update(replace(window.settings, limits=TvLimits(min_refresh=50)))
+    window._update(limits=TvLimits(min_refresh=50))
     window._check_signal_kind()
     assert rows["y"].get_sensitive()
     rows["y"].set_value(20)  # More than a 60 Hz mode has room for.
@@ -243,7 +243,7 @@ def test_50_hz_games_have_a_signal_position_of_their_own(player: Player) -> None
 
 def change_on_the_tv(player: Player, **changes: Any) -> None:
     """Do what the session does: save, and then say so."""
-    settings.save(replace(settings.load(), **changes))
+    settings.change(**changes)
     player.lines.append({"settings": "changed"})
 
 
@@ -252,15 +252,14 @@ def test_a_signal_placed_on_the_tv_reaches_the_window(player: Player) -> None:
     window = player.window
     change_on_the_tv(player, signal=TvSignal(-18, -4, 97), signal_50=TvSignal(3, 20))
     window._start_or_stop()
-    player.until(lambda: window.settings.signal == TvSignal(-18, -4, 97))
     rows = window.signal_rows
-    assert [rows[name].get_value() for name in ("x", "y", "width")] == [-18, -4, 97]
+    player.until(lambda: [rows[name].get_value() for name in ("x", "y", "width")] == [-18, -4, 97])
     assert window.session.state == "browsing"
     window.signal_kind.set_selected(1)
     assert [rows[name].get_value() for name in ("x", "y", "width")] == [3, 20, 100]
     assert player.heard() == []  # Nothing to reload: the session knows.
     # Another setting is saved together with what the TV chose.
-    window._update(replace(window.settings, sharp=False))
+    window._update(sharp=False)
     assert settings.load().signal == TvSignal(-18, -4, 97)
     assert settings.load().signal_50 == TvSignal(3, 20)
 
@@ -268,8 +267,8 @@ def test_a_signal_placed_on_the_tv_reaches_the_window(player: Player) -> None:
 def test_the_window_keeps_what_the_session_has_just_saved(player: Player) -> None:
     """The session's message is still on its way when somebody uses the window."""
     window = player.window
-    settings.save(replace(settings.load(), volume=85))
-    window._update(replace(window.settings, sharp=False))
+    settings.change(volume=85)
+    window._update(sharp=False)
     assert (settings.load().volume, settings.load().sharp) == (85, False)
 
 
@@ -277,9 +276,9 @@ def test_a_filter_chosen_on_the_tv_shows_in_the_window(player: Player) -> None:
     window = player.window
     change_on_the_tv(player, filters={"sega_smd": Filter.GENESIS_COMPOSITE})
     window._start_or_stop()
-    player.until(lambda: window.settings.filters == {"sega_smd": Filter.GENESIS_COMPOSITE})
     # The page shows the Mega Drive's filter when it opens.
-    assert window.filter_row.get_selected() == list(Filter).index(Filter.GENESIS_COMPOSITE)
+    shown = list(Filter).index(Filter.GENESIS_COMPOSITE)
+    player.until(lambda: window.filter_row.get_selected() == shown)
     assert player.heard() == []  # Nothing to reload: the session knows.
 
 
@@ -289,13 +288,13 @@ def test_a_handheld_scaler_chosen_on_the_tv_shows_in_the_window(
     window = player.window
     pending: list[Callable[[Any], None]] = []
     monkeypatch.setattr(setup, "_dispatch", lambda _work, deliver: pending.append(deliver))
-    window._update(replace(window.settings, gba_picture=settings.Handheld.FULL))
+    window._update(gba_picture=settings.Handheld.FULL)
     choose(window, "nintendo_gba")
     assert len(pending) == 1  # Background cable-filter check queued while still on Box.
     change_on_the_tv(player, handheld_scaler=settings.Scaler.FSR)
     window._start_or_stop()
-    player.until(lambda: window.settings.handheld_scaler is settings.Scaler.FSR)
-    assert window.scaler_row.get_selected() == list(settings.Scaler).index(settings.Scaler.FSR)
+    shown = list(settings.Scaler).index(settings.Scaler.FSR)
+    player.until(lambda: window.scaler_row.get_selected() == shown)
     assert window.scaler_row.get_subtitle() == settings.SCALER_CHOICES[settings.Scaler.FSR][1]
     assert player.heard() == []  # Nothing to reload: the session knows.
     assert not window.filter_row.get_sensitive()
@@ -312,7 +311,7 @@ def test_a_color_scheme_chosen_on_the_tv_stays_chosen(player: Player) -> None:
     change_on_the_tv(player, scheme=settings.Scheme.MEGA_DRIVE)
     window._start_or_stop()
     player.until(lambda: window.settings.scheme is settings.Scheme.MEGA_DRIVE)
-    window._update(replace(window.settings, sharp=False))
+    window._update(sharp=False)
     assert settings.load().scheme is settings.Scheme.MEGA_DRIVE
 
 
@@ -748,12 +747,11 @@ def test_a_volume_set_on_the_tv_reaches_the_window(player: Player) -> None:
     # Only the setting, without a state: the session goes on with what it did.
     change_on_the_tv(player, volume=85)
     window._start_or_stop()
-    player.until(lambda: window.settings.volume == 85)
-    assert window.volume.get_value() == 85
+    player.until(lambda: window.volume.get_value() == 85)
     assert window.session.state == "browsing"
     assert window.headline.get_label() == "On the TV"
     assert player.heard() == []  # Nothing to reload: the session knows.
-    window._update(replace(window.settings, sharp=False))
+    window._update(sharp=False)
     assert settings.load().volume == 85
 
 

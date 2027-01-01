@@ -1,12 +1,13 @@
 """The player's settings."""
 
-import json
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from tubeplay.base import paths
+from tubeplay.base.store import Store
 from tubeplay.base.timing import TvLimits, TvSignal
 
 # The choices for the screen saver in minutes. 0 is never.
@@ -136,6 +137,17 @@ class Settings:
     # For tubeplay's developers: take over changes in its code. See live.py.
     live_code: bool = False
 
+    def with_filter(self, folder: str, chosen: Filter) -> Settings:
+        """Return the settings with another analog filter for a system."""
+        every = self.filters | {folder: chosen}
+        return replace(self, filters={k: v for k, v in every.items() if v is not Filter.OFF})
+
+    def with_emulator(self, folder: str, second: str) -> Settings:
+        """Return the settings with a system's second emulator, or its first one again."""
+        others = {k: v for k, v in self.emulators.items() if k != folder}
+        new = {} if self.emulators.get(folder) else {folder: second}
+        return replace(self, emulators=others | new)
+
 
 DEFAULT_LIBRARY = Path(Settings().library)
 # As far as the porches of a 60 Hz, 240-line mode allow. See timing.py.
@@ -234,32 +246,10 @@ def parse(data: dict[str, Any]) -> Settings:
     )
 
 
-def load(path: Path | None = None) -> Settings:
-    try:
-        data = json.loads((path or paths.SETTINGS).read_text())
-    except OSError, ValueError:
-        return Settings()
-    return parse(data) if isinstance(data, dict) else Settings()
+STORE = Store(lambda: paths.SETTINGS, parse, asdict)
+load = STORE.now
 
 
-def save(settings: Settings, path: Path | None = None) -> None:
-    paths.write_atomic(path or paths.SETTINGS, json.dumps(asdict(settings), indent=2) + "\n")
-
-
-def _merged(old: Any, new: Any, now: Any) -> Any:
-    """Return `now` with what differs between `old` and `new`, entry by entry."""
-    if not (isinstance(old, dict) and isinstance(new, dict) and isinstance(now, dict)):
-        return now if new == old else new
-    entries = {name: _merged(old.get(name), new.get(name), now.get(name)) for name in now | new}
-    return {name: value for name, value in entries.items() if value is not None}
-
-
-def save_changes(before: Settings, after: Settings) -> Settings:
-    """Save what differs between the two. Return all settings as the file has them now.
-
-    The PC app and the session both save, and hear of each other's changes a moment
-    later. A whole copy would undo those. See tests/test_settings_orders.py.
-    """
-    merged = parse(_merged(asdict(before), asdict(after), asdict(load())))
-    save(merged)
-    return merged
+def change(update: Callable[[Settings], Settings] | None = None, **values: Any) -> Settings:
+    """Change some settings, and leave the others as the file has them. Raises OSError."""
+    return STORE.change(update or (lambda now: replace(now, **values)))

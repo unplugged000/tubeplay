@@ -14,6 +14,7 @@ from tests.test_session import FakeOutput, home
 from tubeplay.base import paths, settings
 from tubeplay.games import core_options, gopher64, recomps
 from tubeplay.games.library import Library
+from tubeplay.games.records import TIMINGS
 from tubeplay.games.systems import BY_FOLDER, GOPHER64
 from tubeplay.input.controllers import CHANGEABLE, SYSTEM_TARGET_NAMES
 from tubeplay.play import session
@@ -171,9 +172,9 @@ def test_a_game_in_the_other_emulator(
     core_options.choices_file(GOPHER64).write_text('gopher64-overscan = "8"\n')
     current = Session(FakeOutput())
     current.start()
-    current.timings["nintendo_n64/Homebrew/petrel.z64"] = replace(system.timing, refresh=50.0)
-    current.switch_emulator(system)
-    assert current.keep() is None
+    slow = {"nintendo_n64/Homebrew/petrel.z64": replace(system.timing, refresh=50.0)}
+    TIMINGS.change(lambda _: slow)
+    settings.change(lambda now: now.with_emulator(system.folder, GOPHER64.emulator))
     assert settings.load().emulators == {"nintendo_n64": "gopher64"}
 
     launch, data = play(current)
@@ -194,7 +195,7 @@ def test_a_game_in_the_other_emulator(
     assert library.states(GOPHER64) == kept / "gopher64/tubeplay"
     assert library.states(system) == kept / "tubeplay"
 
-    current.switch_emulator(system)
+    settings.change(lambda now: now.with_emulator(system.folder, GOPHER64.emulator))
     found = current.library.find("nintendo_n64/Homebrew/petrel.z64")
     assert found is not None
     assert current.in_emulator(found) is found

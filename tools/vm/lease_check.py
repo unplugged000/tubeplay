@@ -177,7 +177,7 @@ class Player:
         game = library / "roms/nintendo_nes/a.nes"
         game.parent.mkdir(parents=True, exist_ok=True)
         game.touch()
-        settings.save(Settings(library=str(library), audio=settings.Audio.PC))
+        settings.change(lambda _: Settings(library=str(library), audio=settings.Audio.PC))
         self.folder = folder
         self.output = TvOutput()
         self.session = Session(self.output)

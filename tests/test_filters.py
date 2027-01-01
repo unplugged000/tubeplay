@@ -5,7 +5,6 @@
 
 import cmath
 import re
-import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -78,11 +77,10 @@ def test_the_shader_has_the_numbers_of_the_settings() -> None:
     assert f"1.0 1.0 {len(Filter) - 1}.0 1.0" in text
 
 
-def test_filters_are_kept_per_system(tmp_path: Path) -> None:
-    path = tmp_path / "settings.json"
+def test_filters_are_kept_per_system() -> None:
     chosen = Settings(filters={"sega_smd": Filter.GENESIS_NOTCH_LOW})
-    settings.save(chosen, path)
-    assert settings.load(path) == chosen
+    settings.change(lambda _: chosen)
+    assert settings.load() == chosen
     broken = {"filters": {"sega_smd": "gone", "nintendo_nes": "off", "sega_cd": 3}}
     assert settings.parse(broken).filters == {}
     assert settings.parse({"filters": ["genesis-composite"]}).filters == {}
@@ -222,7 +220,7 @@ def test_the_core_filter_wins_during_a_game(
             monkeypatch.setattr(paths, name, tmp_path / name.lower())
     monkeypatch.setattr(session, "ADJUST_SECONDS", 0.0)
     monkeypatch.setenv("TUBEPLAY_SIMULATED", "1")
-    settings.save(replace(CHOSEN, library=str(tmp_path)))
+    settings.change(lambda _: replace(CHOSEN, library=str(tmp_path)))
     current = Session()
     mode = make_mode(GameTiming(60, 240))
     area = place_area(PictureArea(), 2560, 240)
@@ -237,15 +235,14 @@ def test_the_core_filter_wins_during_a_game(
         game.value = value
         assert current.adjust() == changed
     assert current.cable_filter_on()
-    assert game.shown == [Filter.OFF]
-    current.reload()
-    time.sleep(0.01)
+    assert game.shown == [Filter.GENESIS_COMPOSITE, Filter.OFF]
+    settings.change(volume=50)
     assert not current.adjust()  # Changed settings do not bring the filter back,
     game.value = ""  # and neither does a file that is being written.
     assert not current.adjust()
     game.value = "disabled"
     assert current.adjust()
-    assert game.shown == [Filter.OFF, Filter.OFF, Filter.GENESIS_COMPOSITE]
+    assert game.shown[2:] == [Filter.GENESIS_COMPOSITE]
 
 
 def test_a_super_game_boy_is_filtered_as_a_tv_picture() -> None:
