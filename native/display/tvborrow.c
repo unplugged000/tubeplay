@@ -1,16 +1,12 @@
-/* Borrows the TV from GNOME for one game, and gives it back in a safe order.
+/* Borrows the TV from GNOME for one game, and gives it back without a crash.
  *
  *   tvborrow PROGRAM ARGUMENTS...
  *
- * GNOME can crash, and take every open program with it, when a borrowed TV comes
- * back in the wrong order (docs/adr/0005). The loan (a DRM lease) ends as soon
- * as nobody holds its file open, and GNOME must hear of it before that. A game
- * cannot promise this, because it can crash. So this program borrows the TV,
- * runs the game as its child, and holds the file open until the game has ended
- * in any way and GNOME has confirmed that it took the TV back.
- *
- * The order is the opposite when GNOME left the screen during the loan, because
- * the player went to a text console or switched users. See give_back().
+ * GNOME can crash, and take every open program with it, when it tries to end a loan of
+ * the TV (a DRM lease) itself: see docs/adr/0005. So nobody asks it to. This program
+ * borrows the TV, runs the game as its child, closes the loan's file when the game has
+ * ended in any way, and stays until GNOME has heard of it. A game cannot promise this,
+ * because it can crash.
  *
  * The game finds the open file and the TV's number in TUBEPLAY_LEASE_FD and
  * TUBEPLAY_LEASE_CONNECTOR. native/display/tvlease.c reads them.
@@ -20,12 +16,11 @@
  *   TUBEPLAY_LEASE_DRY      do not borrow anything, only run the game
  *
  * SIGTERM, SIGINT and SIGHUP go on to the game. If it does not end soon after
- * that, it is killed. Never kill this program: that ends the loan in the wrong
- * order. It stays for as long as GNOME is off the screen or does not answer. The
- * exit code is the game's, or 128 and the signal's number.
+ * that, it is killed. Never kill this program: GNOME then tries to end the loan. It
+ * stays for as long as GNOME is off the screen or does not answer. The exit code is
+ * the game's, or 128 and the signal's number.
  *
- * tests/native/test_tvborrow_orders.c tries every order of events on this file, and
- * lists the ones that still crash GNOME.
+ * tests/native/test_tvborrow_orders.c tries every order of events on this file.
  */
 
 #define _GNU_SOURCE
@@ -52,9 +47,8 @@
 
 /* tubeplay waits longer than this. See RetroArch.stop(). */
 #define QUIT_MS 3000   /* For the game to end after a signal. */
-#define RETURN_MS 2000 /* For GNOME to settle after it was off the screen. */
-#define WATCH_MS 100   /* How often to look whether GNOME is on the screen. A longer
-                          time makes a crash of GNOME likelier. */
+#define RETURN_MS 2000 /* For GNOME to offer the TV again after it was off the screen. */
+#define WATCH_MS 100   /* How often to look whether GNOME is on the screen. */
 #define MAX_OFFERS 8
 
 static int64_t now_ms(void)
@@ -85,8 +79,7 @@ static struct wl_display *display;
 static struct wp_drm_lease_v1 *lease;
 static int lease_fd = -1;
 static bool lease_over; /* GNOME took the TV back by itself, or refused to lend it. */
-static bool was_away; /* GNOME was off the screen during the loan. */
-static bool offered_again; /* It is back, and forgot about the loan. */
+static bool offer_due; /* GNOME was off the screen, and has not offered the TV again. */
 static uint32_t connector_id;
 
 static struct offer
@@ -114,7 +107,7 @@ static void on_connector(void *data, struct wp_drm_lease_device_v1 *device,
                          struct wp_drm_lease_connector_v1 *connector)
 {
    (void)data;
-   offered_again = lease != NULL;
+   offer_due = false;
    if (offer_count == MAX_OFFERS)
    {
       wp_drm_lease_connector_v1_destroy(connector);
@@ -226,7 +219,7 @@ static bool gnome_is_away(void)
    if (!lease || lease_over)
       return false;
    bool away = ioctl(lease_fd, DRM_IOCTL_MODE_LIST_LESSEES, &question) && errno == EACCES;
-   was_away |= away;
+   offer_due |= away;
    return away;
 }
 
@@ -282,9 +275,10 @@ static void restore_dithering(void)
 
 /* End the loan, and report that once GNOME has confirmed it.
  *
- * Normally GNOME is asked to end it while the file is still open. If GNOME was
- * off the screen, it has already tried that and failed, and another try would
- * crash it. So wait until it is back, close the file, and let it notice.
+ * Each time that GNOME tries to end a loan takes it closer to a crash. So close the file,
+ * and let the kernel tell GNOME, which does not listen while it is off the screen: wait
+ * until it offers the TV again. If the player leaves just now, it never hears of it, and
+ * this program stays.
  *
  * Leaving is a try, too: GNOME ends the loans of a program that disconnects. So
  * nothing here gives up on GNOME while it runs. */
@@ -292,32 +286,26 @@ static void give_back(void)
 {
    if (!display)
       return;
-   do
+   int64_t deadline = now_ms() + RETURN_MS;
+   for (;;)
    {
-      while (gnome_is_away())
-         if (!hear(-1, WATCH_MS))
-            return;
-      int64_t deadline = now_ms() + RETURN_MS, left;
-      while (was_away && !offered_again && !lease_over && (left = deadline - now_ms()) > 0
-             && hear(-1, (int)left))
-         ;
       if (!lease_over)
          restore_dithering();
-   } while (gnome_is_away()); /* All this took time, and the player can leave again. */
-   if (!lease_over && (was_away || offered_again))
-   {
-      close(lease_fd);
-      lease_fd = -1;
-      while (!lease_over && hear(-1, -1))
-         ;
+      if (gnome_is_away()) /* The last thing to do: the player can leave again at any time. */
+         deadline = now_ms() + RETURN_MS;
+      else if (!offer_due || lease_over || now_ms() >= deadline)
+         break;
+      if (!hear(-1, WATCH_MS))
+         return;
    }
+   close(lease_fd); /* This also removes the game's pictures from the graphics card. */
+   lease_fd = -1;
+   while (!lease_over && hear(-1, -1))
+      ;
    if (lease)
       wp_drm_lease_v1_destroy(lease);
    lease = NULL;
    bool confirmed = settle();
-   /* This also removes the game's pictures from the graphics card. */
-   if (lease_fd >= 0)
-      close(lease_fd);
    wl_display_disconnect(display);
    if (confirmed)
       report("returned", "");

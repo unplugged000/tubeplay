@@ -252,7 +252,8 @@ class Player:
                 root("chvt 3; sleep 1; chvt 2; sleep 1")
                 game.stop()
             case "text console as the game stops":
-                root("chvt 3")
+                # The offer after the first visit says nothing about the second one.
+                root("chvt 3; sleep 1; chvt 2; sleep 2; chvt 3")
                 threading.Timer(1, lambda: root("chvt 2")).start()
                 time.sleep(0.2)
                 game.stop()

@@ -152,8 +152,7 @@ static void reset_state(void)
    lease = NULL;
    lease_fd = -1;
    lease_over = false;
-   was_away = false;
-   offered_again = false;
+   offer_due = false;
    connector_id = 0;
    offer_count = 0;
    memset(offers, 0, sizeof(offers));
@@ -353,6 +352,8 @@ static int fake_dispatch_pending(struct wl_display *d)
    (void)d;
    if (hear_fails)
       return -1;
+   if (strstr(trace, "close") && !lease_over) /* The kernel tells GNOME, and that us. */
+      ls_listener->finished(NULL, (struct wp_drm_lease_v1 *)&fake_lease_obj);
    if (pending_cb_listener && settle_ok)
    {
       const struct wl_callback_listener *cb = pending_cb_listener;
@@ -487,21 +488,21 @@ static void test_give_back(void)
 {
    reset_state();
    borrow_default_tv();
-   check_give_back("dither destroy settle close disconnect ", "returned\n");
+   check_give_back("dither close destroy settle disconnect ", "returned\n");
    CHECK(dither_mode == 0);
 
    /* GNOME has ended the loan during the game: nobody may touch the TV any more. */
    reset_state();
    borrow_default_tv();
    ls_listener->finished(NULL, (struct wp_drm_lease_v1 *)&fake_lease_obj);
-   check_give_back("destroy settle close disconnect ", "returned\n");
+   check_give_back("close destroy settle disconnect ", "returned\n");
 
    /* GNOME goes away before it answers. */
    reset_state();
    borrow_default_tv();
    settle_ok = false;
    hear_fails = true;
-   check_give_back("dither destroy settle close disconnect ", "");
+   check_give_back("dither close destroy settle disconnect ", "");
 }
 
 /* borrow_tv skips withdrawn offers, handles refusal/missing desktop/no offers, and bounds MAX_OFFERS. */

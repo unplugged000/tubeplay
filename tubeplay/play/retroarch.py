@@ -634,7 +634,7 @@ class RetroArch:
         """Let native/display/tvborrow.c end the game, and never kill tvborrow itself.
 
         That could crash GNOME. It outlasts the wait when GNOME hangs or is off the
-        screen, and ends by itself later.
+        screen, and as a rule ends by itself later.
         """
         with contextlib.suppress(subprocess.TimeoutExpired):
             self.process.wait(timeout)

@@ -1,13 +1,13 @@
 /* Every order of events at the end of a loan, tried on the real tvborrow.c.
  *
- * test_tvborrow.c plays the orders that somebody thought of. This plays all but the
- * known limits below: wherever tvborrow calls the system, everything that can happen
- * meanwhile happens in one run or another. When GNOME would abort, it prints the order.
- * A run ends early where an earlier one has been in the same situation.
+ * test_tvborrow.c plays the orders that somebody thought of. This plays all of them:
+ * wherever tvborrow calls the system, everything that can happen meanwhile happens in
+ * one run or another. When GNOME would abort, it prints the order. A run ends early
+ * where an earlier one has been in the same situation.
  *
- * GNOME's part follows mutter 50.1: meta-drm-lease.c, meta-wayland-drm-lease.c and
- * meta-kms-impl-device.c. tools/vm/lease_check.py tries the same with the real one.
- * Run that, too, when GNOME changes there.
+ * GNOME's part follows mutter 50.1: meta-drm-lease.c, meta-wayland-drm-lease.c,
+ * meta-kms-impl-device.c, and meta_backend_real_pause(). tools/vm/lease_check.py tries
+ * the same with the real one. Run that, too, when GNOME changes there.
  */
 
 #define _GNU_SOURCE
@@ -122,7 +122,13 @@ static bool master;    /* GNOME has the screens, and may end and list loans. */
 static bool message;   /* The kernel's message about an ended loan is on its way. */
 static bool news[2 * SWITCHES]; /* That GNOME lost the screens (false) or got them back. */
 static int news_first, news_last, leaves;
+static bool paused;    /* GNOME does not listen to the kernel, and misses its messages. */
 static bool lent;      /* The session has not changed the layout yet. */
+/* GNOME may miss the end of the loan only when tvborrow could not know that it was paused:
+ * the player left after the last look, or came back before one, or GNOME took too long. */
+static bool unlucky;
+static int waited; /* How often tvborrow waited since the game ended, up to 2. */
+static int unseen; /* 2 when the player leaves. After a wait of tvborrow's, it has to look. */
 static bool giving_back, connected, asked_to_end, asked_to_answer;
 /* What GNOME has sent, and tvborrow has not read. */
 static bool sent_offer, sent_finished, sent_answer;
@@ -131,21 +137,7 @@ static int64_t clock_ms;
 static const struct wl_callback_listener *answer_to;
 static void *answer_data;
 static jmp_buf over;
-enum end { DONE, WAITS, BEEN_HERE, ABORTS };
-
-/* Known limits: orders that still make GNOME abort. They are left out, and then each is
- * let in, and has to abort. When one no longer does, this test fails: delete it here.
- *
- * To do: close the file first after every game, as after a visit to a console. That
- * survives every order here. But each game would then end with the kernel's message in
- * place of GNOME's answer, and leave GNOME a hold too many (mark_revoked() gives none
- * back). So it needs a try on a real TV. */
-enum limit { NONE, LEAVES_BEFORE_THE_REQUEST_IS_READ, BACK_BEFORE_A_LOOK, LIMITS };
-static const char *limits[LIMITS] = {
-   [LEAVES_BEFORE_THE_REQUEST_IS_READ] = "leaves before GNOME has read tvborrow's request",
-   [BACK_BEFORE_A_LOOK] = "is away for less than WATCH_MS",
-};
-static enum limit let_in;
+enum end { DONE, WAITS, BEEN_HERE };
 
 /* Each try to end the loan gives up one hold, even when it fails. */
 static void gnome_tries(int times)
@@ -160,8 +152,6 @@ static void gnome_tries(int times)
    }
    else
       holds -= times;
-   if (holds <= 0 && let_in)
-      longjmp(over, ABORTS);
    CHECK(holds > 0 && "GNOME survives");
 }
 
@@ -169,7 +159,7 @@ static uint64_t seen[1 << 16];
 static int seen_count;
 
 /* Return whether a run has been here before: the same facts, at the same place in
- * tvborrow.c. The clock is not among them, because only an end of a wait moves it. */
+ * tvborrow.c. In place of the clock, they count the waits. */
 static bool been_here(void)
 {
    void *place[16] = { 0 };
@@ -180,7 +170,7 @@ static bool been_here(void)
    int facts[] = { holds, known, listed, resource, loan, master, message, waiting, leaves, lent,
                    giving_back, connected, asked_to_end, asked_to_answer, sent_offer,
                    sent_finished, sent_answer, returned, lease != NULL, lease_fd, lease_over,
-                   was_away, offered_again };
+                   offer_due, paused, unlucky, unseen, waited };
    uint64_t hash = 14695981039346656037u;
    for (size_t i = 0; i < sizeof(place); i++)
       hash = (hash ^ ((unsigned char *)place)[i]) * 1099511628211u;
@@ -221,12 +211,8 @@ static bool can_happen(enum event event)
       case HANG_UP: return !connected && resource;
       case SCREENS: return news_first < news_last;
       case LAYOUT: return giving_back && lent; /* The session does not wait forever. */
-      case LEAVE:
-         return master && leaves < SWITCHES
-                && (let_in == LEAVES_BEFORE_THE_REQUEST_IS_READ || !(asked_to_end && known));
-      case RETURN:
-         return !master
-                && (let_in == BACK_BEFORE_A_LOOK || was_away || lease_over || !connected);
+      case LEAVE: return master && leaves < SWITCHES;
+      case RETURN: return !master;
       default: return false;
    }
 }
@@ -236,10 +222,11 @@ static void happen(enum event event)
    switch (event)
    {
       case KERNEL:
-         tell(master ? "GNOME hears from the kernel that the loan ended"
-                     : "GNOME hears from the kernel, but may not list the loans");
+         tell(paused ? "GNOME misses the kernel's message, because it is paused"
+              : master ? "GNOME hears from the kernel that the loan ended"
+                       : "GNOME hears from the kernel, but may not list the loans");
          message = false;
-         if (master && known && !loan)
+         if (!paused && master && known && !loan)
          {
             known = listed = false;
             sent_finished = true;
@@ -264,10 +251,12 @@ static void happen(enum event event)
          if (news[news_first++])
          {
             tell("GNOME resumes");
+            paused = false;
             sent_offer |= lent;
             break;
          }
          tell("GNOME pauses");
+         paused = true;
          if (listed)
             gnome_tries(1);
          listed = false;
@@ -281,11 +270,14 @@ static void happen(enum event event)
          break;
       case LEAVE:
          tell("the player goes to a text console");
+         unlucky |= !loan || sent_offer || news_first < news_last;
+         unseen = 2;
          master = news[news_last++] = false;
          leaves++;
          break;
       case RETURN:
          tell("the player comes back");
+         unlucky |= loan && unseen > 0;
          master = news[news_last++] = true;
          break;
       default:
@@ -333,9 +325,14 @@ static int fake_poll(struct pollfd *fds, nfds_t count, int timeout)
       return 1;
    if (timeout < 0)
       longjmp(over, WAITS);
-   if (timeout != WATCH_MS)
-      tell("a timeout of tvborrow runs out");
-   clock_ms += timeout;
+   unseen -= unseen > 0;
+   if (giving_back)
+   {
+      tell("nothing happens for a while");
+      unlucky |= master;
+      waited += waited < 2;
+   }
+   clock_ms += giving_back ? RETURN_MS - timeout : timeout; /* Two waits reach a deadline. */
    return 0;
 }
 
@@ -421,7 +418,7 @@ static void start(void)
    display = (struct wl_display *)&something;
    lease = (struct wp_drm_lease_v1 *)&something;
    lease_fd = 420;
-   lease_over = was_away = offered_again = false;
+   lease_over = offer_due = paused = unlucky = false;
    offer_count = 0;
    dithering = 1;
 
@@ -429,18 +426,14 @@ static void start(void)
    known = listed = resource = loan = master = lent = connected = true;
    message = giving_back = asked_to_end = asked_to_answer = returned = false;
    sent_offer = sent_finished = sent_answer = false;
-   news_first = news_last = leaves = 0;
+   news_first = news_last = leaves = unseen = waited = 0;
    clock_ms = 1000;
    at = told = 0;
 }
 
-/* Return how many orders there are, or 0 when GNOME aborts in one that was let in. */
-static int try_every_order(enum limit limit)
+int main(void)
 {
    static int runs, confirmed, failed_tries, waits;
-   runs = confirmed = failed_tries = waits = length = seen_count = 0;
-   memset(seen, 0, sizeof(seen));
-   let_in = limit;
    do
    {
       start();
@@ -450,21 +443,16 @@ static int try_every_order(enum limit limit)
             wait_for_game(1, -1);
             giving_back = true;
             give_back();
-            /* The end of the program closes what is still open. */
-            if (lease_fd >= 0)
-               fake_close(lease_fd);
-            if (connected)
+            if (connected) /* As the end of the program does. */
                fake_disconnect(NULL);
             while (something_happens(false))
                ;
             confirmed += returned;
             break;
          case WAITS:
-            CHECK(leaves > 0 && "tvborrow only waits for good when the player left");
-            waits++;
+            CHECK((!giving_back || unlucky) && "GNOME hears that the loan is over");
+            waits += giving_back;
             break;
-         case ABORTS:
-            return 0;
          case BEEN_HERE:
             break;
       }
@@ -474,21 +462,10 @@ static int try_every_order(enum limit limit)
    /* Otherwise the events above no longer reach the parts that matter. */
    at = told = 0;
    CHECK(confirmed && failed_tries && waits);
-   return runs;
-}
-
-int main(void)
-{
-   printf("tvborrow: GNOME survives %d orders of events, all but the known limits\n", try_every_order(NONE));
-   for (enum limit limit = NONE + 1; limit < LIMITS; limit++)
-   {
-      if (try_every_order(limit))
-      {
-         fprintf(stderr, "GNOME now survives when the player %s.\n"
-                 "Good: delete that limit from %s.\n", limits[limit], __FILE__);
-         return 1;
-      }
-      printf("known limit: GNOME aborts when the player %s (%s)\n", limits[limit], __FILE__);
-   }
+   printf("tvborrow: GNOME survives all %d orders of events\n", runs);
+   /* The TV can then stay dark until Stop. To do: after some seconds, fork, and let only
+    * the copy stay, so that the session goes on. */
+   printf("known limit: tvborrow stays when the player leaves just as it closes the file (%s)\n",
+          __FILE__);
    return 0;
 }
