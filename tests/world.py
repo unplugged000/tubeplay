@@ -7,6 +7,7 @@ program turns to one of them. A test runs the same evening once for every step,
 and lets that step fail. See test_faults.py.
 """
 
+import contextlib
 import json
 import signal
 import subprocess
@@ -306,6 +307,22 @@ class Held:
         return ""
 
 
+class Keeper:
+    """Gives the sound card its settings back. tests/test_outputs.py has the real one."""
+
+    def __init__(self, world: World, route: audio.Route) -> None:
+        self.world, self.route, self.stdin, self.level = world, route, self, ""
+
+    def write(self, line: bytes) -> None:
+        self.level = line.decode()
+
+    def communicate(self, timeout: float) -> None:  # noqa: ARG002 - its name is needed
+        back = [["set-volume", *self.level.split()]] if self.level else []
+        for command in (*back, ["set-profile", str(self.route.device), str(self.route.previous)]):
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                self.world.run(["wpctl", *command])
+
+
 class Game:
     """RetroArch, which quits by itself after a while."""
 
@@ -555,6 +572,7 @@ def evening(
     for module in (session, tv, audio, display):
         monkeypatch.setattr(module, "time", world)
     monkeypatch.setattr(subprocess, "run", world.run)
+    monkeypatch.setattr(audio, "_keep", lambda route: Keeper(world, route))
     monkeypatch.setattr(Gio, "bus_get_sync", lambda _: world)
     monkeypatch.setattr(outputs, "monitor_models", world.monitor_models)
     monkeypatch.setattr(session, "build_edid", edid)

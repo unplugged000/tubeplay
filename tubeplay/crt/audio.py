@@ -11,6 +11,20 @@ from typing import Any
 
 from tubeplay.crt.edid import MONITOR_NAME
 
+# How long to wait until the sound card has its own settings back: a little more than the two
+# programs of `_KEEPER` may take.
+GIVE_BACK_SECONDS = 21.0
+# Gives the sound card its profile back, and before that the output its volume, when the
+# session closes its end of the pipe. The kernel does that for a session that was killed.
+# It reads the output and its volume, and the last line counts. What ends the session, such
+# as a closed terminal, must not end this one. Its programs ignore TERM for that reason, too.
+_KEEPER = """
+trap '' HUP INT TERM
+while read -r number level; do sink=$number volume=$level; done
+[ -z "$sink" ] || timeout -s KILL 10 wpctl set-volume "$sink" "$volume"
+timeout -s KILL 10 wpctl set-profile "$1" "$2"
+"""
+
 
 @dataclass(frozen=True)
 class Route:
@@ -115,6 +129,20 @@ def _set_volume(sink: int, volume: float) -> None:
     _wpctl("set-volume", str(sink), f"{volume:.2f}")
 
 
+def _keep(route: Route) -> subprocess.Popen[bytes]:
+    """Start the program that gives the sound card its profile back: see `_KEEPER`.
+
+    It is not in the session's group, which the PC app ends after a session that died.
+    """
+    return subprocess.Popen(
+        ["/bin/sh", "-c", _KEEPER, "sh", str(route.device), str(route.previous)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        bufsize=0,
+        start_new_session=True,
+    )
+
+
 def streams_of(items: list[dict[str, Any]], group: int) -> list[int]:
     """Return the numbers of the sounds that a group of processes plays."""
     found = []
@@ -159,6 +187,7 @@ class TvAudio:
         self.sink: str | None = None
         self.sink_id = 0
         self.previous_volume: float | None = None
+        self.keeper: subprocess.Popen[bytes] | None = None
         # The output whose volume was set last, and to what.
         self.volume: tuple[int, int] | None = None
 
@@ -168,12 +197,17 @@ class TvAudio:
         while time.monotonic() < deadline:
             self.route = self.route or find_route(_dump())
             if self.route is not None:
+                try:
+                    self.keeper = self.keeper or _keep(self.route)  # Before anything changes.
+                except OSError:
+                    return False
                 _set_profile(self.route.device, self.route.profile)
                 time.sleep(0.3)
                 found = find_sink(_dump(), self.route)
                 if found is not None:
                     self.sink_id, self.sink = found
                     self.previous_volume = _volume(self.sink_id)
+                    self._tell_keeper()
                     self.set_volume(volume)
                     return True
             time.sleep(0.3)
@@ -185,9 +219,18 @@ class TvAudio:
         It goes away for about a second when a game borrows the TV.
         """
         found = find_sink(_dump(), self.route) if self.route is not None else None
-        if found is not None:
+        if found is not None and found != (self.sink_id, self.sink):
             self.sink_id, self.sink = found
+            self._tell_keeper()
         return found is not None
+
+    def _tell_keeper(self) -> None:
+        """Say which output has to get which volume back."""
+        if self.keeper is None or self.previous_volume is None:
+            return
+        assert self.keeper.stdin is not None  # noqa: S101
+        with contextlib.suppress(BrokenPipeError):
+            self.keeper.stdin.write(f"{self.sink_id} {self.previous_volume:.2f}\n".encode())
 
     def set_volume(self, percent: int) -> None:
         """Set the output's level. Linux starts a new output at 40%, or -24 dB."""
@@ -197,8 +240,8 @@ class TvAudio:
 
     def stop(self) -> None:
         """Give the sound card back its previous volume and profile."""
-        if self.sink is not None and self.previous_volume is not None:
-            _set_volume(self.sink_id, self.previous_volume)
-        if self.route is not None:
-            _set_profile(self.route.device, self.route.previous)
-        self.route = self.sink = self.volume = None
+        keeper, self.keeper = self.keeper, None
+        self.route = self.sink = self.volume = self.previous_volume = None
+        if keeper is not None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                keeper.communicate(timeout=GIVE_BACK_SECONDS)

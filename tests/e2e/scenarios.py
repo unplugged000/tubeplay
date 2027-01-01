@@ -612,7 +612,7 @@ LOGS = (
 
 
 def killed(run: Any, *, in_game: bool) -> None:
-    """Kill the session, with nobody there to tidy up. The TV must go off by itself."""
+    """Kill the session, with nobody there to tidy up. All must go back by itself."""
     run.start()
     run.wait("browsing")
     if in_game:
@@ -622,8 +622,8 @@ def killed(run: Any, *, in_game: bool) -> None:
     while run.world.plugged or run.world.loan is not None:
         assert time.monotonic() < deadline, "the TV is still on"
         time.sleep(0.02)
-    # A known limit: nobody gives the sound card back its profile.
-    run.world.profile = 1
+    # The sound card has its own profile again, and that output its volume.
+    assert (run.world.profile, run.world.volume) == (1, 0.4)
 
 
 @scenario

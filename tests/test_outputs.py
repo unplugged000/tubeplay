@@ -1,5 +1,10 @@
 """The display layout, the sound route and the list of outputs."""
 
+import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -124,25 +129,56 @@ def test_the_sound_waits_for_the_tvs_output(monkeypatch: pytest.MonkeyPatch) -> 
     assert (sound.sink, sound.sink_id) == ("tv", 91)
 
 
-def test_tv_volume_is_set_and_given_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    card = sound_card([2, "device.product.name", MONITOR_NAME])
-    calls: list[object] = []
-    monkeypatch.setattr(audio, "_dump", lambda: [card, sound_output(91, "tv", 7)])
-    monkeypatch.setattr(audio, "_set_profile", lambda *a: calls.append(("profile", *a)))
-    monkeypatch.setattr(audio, "_set_volume", lambda *a: calls.append(("volume", *a)))
-    monkeypatch.setattr(audio, "_volume", lambda _: 0.4)
-    tv = audio.TvAudio()
-    tv.set_volume(50)  # Nothing to set before the output is open.
-    assert tv.start(100)
-    tv.set_volume(120)
+# A session with the TV's sound. wpctl and pw-dump are stand-ins.
+SESSION = """
+import sys, time
+from tests.test_outputs import sound_card, sound_output
+from tubeplay.crt import audio
+from tubeplay.crt.edid import MONITOR_NAME
+card = sound_card([2, "device.product.name", MONITOR_NAME])
+found = [card, sound_output(91, "tv", 7)]
+audio._dump = lambda: found
+tv = audio.TvAudio()
+tv.set_volume(50)  # Nothing to set before the output is open.
+assert tv.start(100)
+tv.set_volume(120)
+if sys.argv[1] == "another output":
+    found[1] = sound_output(95, "tv", 7)  # After a game that had borrowed the TV.
+    assert tv.back() and tv.back()
+if sys.argv[1] == "stop":
     tv.stop()
-    assert calls == [
-        ("profile", 80, 1),
-        ("volume", 91, 1.0),
-        ("volume", 91, 1.2),
-        ("volume", 91, 0.4),
-        ("profile", 80, 0),
-    ]
+print("on", flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("end", ["stop", "kill", "another output", "kill the group"])
+def test_the_sound_card_gets_its_settings_back(tmp_path: Path, end: str) -> None:
+    """Also from a session that was killed, and cannot do anything itself any more."""
+    said = tmp_path / "said"
+    (tmp_path / "wpctl").write_text(f'#!/bin/sh\necho "$*" >> {said}\necho "Volume: 0.40"\n')
+    (tmp_path / "wpctl").chmod(0o755)
+    session = subprocess.Popen(
+        [sys.executable, "-c", SESSION, end],
+        env=os.environ | {"PATH": f"{tmp_path}:/usr/bin:/bin"},
+        stdout=subprocess.PIPE,
+        process_group=0,
+    )
+    assert session.stdout is not None
+    assert session.stdout.readline() == b"on\n"
+    before = ["set-profile 80 1", "get-volume 91", "set-volume 91 1.00", "set-volume 91 1.20"]
+    after = [f"set-volume {95 if end == 'another output' else 91} 0.40", "set-profile 80 0"]
+    if end != "stop":
+        assert said.read_text().splitlines() == before
+    if end == "kill the group":  # As the PC app does for a session that died.
+        os.killpg(session.pid, signal.SIGTERM)
+    os.killpg(session.pid, signal.SIGKILL)
+    session.communicate()
+    deadline = time.monotonic() + 5
+    while len(said.read_text().splitlines()) < 6 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)  # Nothing comes twice.
+    assert said.read_text().splitlines() == [*before, *after]
 
 
 def test_outputs_put_nvidia_hdmi_first(tmp_path: Path) -> None:
