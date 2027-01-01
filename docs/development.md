@@ -80,7 +80,8 @@ A fact that is written down twice drifts apart, and prose does not fail. So:
   behaves, is a short comment beside the line that depends on it.
 - **A decision that is hard to take back** is a record in [adr](adr): what, why, and what
   was turned down.
-- **What a player needs** is in the README and [games.md](games.md).
+- **What a player needs**: [features.md](features.md) says that something exists, and the
+  README and [games.md](games.md) say how to use it.
 
 ### When programs depend on each other
 

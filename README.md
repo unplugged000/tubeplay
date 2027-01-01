@@ -34,7 +34,8 @@ with graphics adapted from
 - **Ports** from PortMaster.
 
 [docs/games.md](docs/games.md) has the full list, with the folder structure and the
-required BIOS files of each system.
+required BIOS files of each system. [docs/features.md](docs/features.md) lists what
+tubeplay can do.
 
 ## What it needs
 
