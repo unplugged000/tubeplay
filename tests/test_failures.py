@@ -15,7 +15,7 @@ from tubeplay.games.library import Game
 from tubeplay.games.systems import BY_FOLDER
 from tubeplay.play import failures
 from tubeplay.play.retroarch import parse_timing
-from tubeplay.screens import tv
+from tubeplay.screens import draw
 
 GEOMETRY = "[INFO] [Core] Geometry: 256x224, Aspect: 1.333, FPS: 60.10, Sample rate: 32040.00 Hz.\n"
 UNREADABLE = """\
@@ -94,7 +94,7 @@ def said(log: str, code: int | None = 1, game: Game = GAME, content: Path = FILE
         lines = [
             line
             for paragraph in message.split("\n")
-            for line in textwrap.wrap(paragraph, tv.TEXT_COLUMNS - 4) or [""]
+            for line in textwrap.wrap(paragraph, draw.COLUMNS - 4) or [""]
         ]
         assert len(lines) <= 14, lines
     return message

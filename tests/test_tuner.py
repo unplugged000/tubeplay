@@ -5,9 +5,8 @@ import pytest
 from tubeplay.base.settings import SIGNAL_WIDTH, SIGNAL_X, SIGNAL_Y, SIGNAL_Y_50
 from tubeplay.base.timing import TvSignal
 from tubeplay.screens import icons
-from tubeplay.screens.browser import Action
-from tubeplay.screens.tuner import KEEP_SECONDS, Request, Tuner
-from tubeplay.screens.tv import tuner_lines
+from tubeplay.screens.tuner import KEEP_SECONDS, Request, Tuner, words
+from tubeplay.screens.window import Action
 
 
 def press(tuner: Tuner, *actions: Action) -> Request | None:
@@ -95,16 +94,16 @@ def test_the_preview_says_where_the_picture_would_go() -> None:
 def test_the_screen_has_room_for_every_number(slow: bool) -> None:
     low = SIGNAL_Y_50[0] if slow else SIGNAL_Y[0]
     tuner = Tuner(TvSignal(SIGNAL_X[0], low, SIGNAL_WIDTH[1]), slow)
-    lines = tuner_lines(tuner, 0.0, both=True)
+    lines = words(tuner, 0.0, both=True)
     assert lines[0] == f"Signal for {50 if slow else 60} Hz games"
     assert lines[-1] == f"{icons.NORTH} {60 if slow else 50} Hz games"
-    assert len(tuner_lines(tuner, 0.0, both=False)) == len(lines) - 1
+    assert len(words(tuner, 0.0, both=False)) == len(lines) - 1
     # What the buttons move is a preview. It must not pass for the TV's signal.
     assert f"Preview only. {icons.CONFIRM} Try it" in lines
     press(tuner, Action.DOWN, Action.CONFIRM)
-    lines += tuner_lines(tuner, 0.0, both=True)
+    lines += words(tuner, 0.0, both=True)
     assert lines[-1] == "The TV is changing..."
     tuner.shown(0.0)
-    lines += tuner_lines(tuner, 0.4, both=True)
+    lines += words(tuner, 0.4, both=True)
     assert lines[-1] == "Going back in 15 s"
     assert max(icons.width(line) for line in lines) <= 29 * 8

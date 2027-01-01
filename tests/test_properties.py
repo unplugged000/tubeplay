@@ -10,6 +10,8 @@ from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_state_machine_as_test
 
+from tests.player import GAME, BrowserPlayer, MenuPlayer, Player
+from tests.test_browser import touch
 from tubeplay.base import paths
 from tubeplay.base.settings import (
     SIGNAL_WIDTH,
@@ -50,37 +52,22 @@ from tubeplay.crt.picture import (
     place_area,
     shader_parameters,
 )
-from tubeplay.games import core_options
-from tubeplay.games.library import Game, Library
+from tubeplay.games import core_options, states
+from tubeplay.games.cheats import Cheat
+from tubeplay.games.library import Game
 from tubeplay.games.records import LISTS, Lists
 from tubeplay.games.systems import BY_FOLDER, SYSTEMS, System
 from tubeplay.play.session import handheld_unscaled_reason, picture_for, stage_area
 from tubeplay.play.stage import StageSpec
-from tubeplay.screens.browser import (
-    EXIT_AGAIN,
-    REMOVE_AGAIN,
-    Action,
-    Browser,
-    Exit,
-    GameList,
-    Setting,
-)
-from tubeplay.screens.ingame import (
-    CLOSE_AGAIN,
-    DELETE_AGAIN,
-    LOAD_AGAIN,
-    RELAUNCH_AGAIN,
-    RESET_AGAIN,
-    CommandKind,
-    InGameMenu,
-    MenuSetting,
-    ScreenKind,
-)
+from tubeplay.screens import draw
+from tubeplay.screens.palettes import PALETTES
 from tubeplay.screens.tuner import KEEP_SECONDS, Request, Tuner
+from tubeplay.screens.window import Action
 
 # Deterministic, fast CI settings (override via `--hypothesis-seed` when exploring).
 PBT = settings(max_examples=80, deadline=None, derandomize=True)
 STATEFUL = settings(max_examples=25, stateful_step_count=30, deadline=None, derandomize=True)
+LISTS_PBT = settings(STATEFUL, max_examples=80)
 
 # --- Strategies --------------------------------------------------------------
 
@@ -406,21 +393,56 @@ def test_stage_area_centers_and_keeps_vertical_lines_on_crop(
 # --- Stateful tests for pure UI & option state machines ----------------------
 
 
-def test_browser_state_machine(tmp_path: Path) -> None:
-    """Verify cursor bounds, non-selectable headers, scrolling, and two-press safety."""
-    for folder, files in (
-        ("nintendo_nes", ("Contra.nes", "Mario.nes", "Zelda.nes")),
-        ("nintendo_snes", ("ActRaiser.sfc", "Alpha.sfc", "Beta.sfc", "Hacks/Mod.sfc")),
-        ("nintendo_n64", ("Banjo.z64", "FZero.z64")),
-        ("sega_smd", ("Aladdin.md", "Sonic.md", "Streets.md")),
-    ):
-        for rel in files:
-            path = tmp_path / "roms" / folder / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-    library = Library(tmp_path)
+LOOK = next(iter(PALETTES.values()))
 
-    class BrowserMachine(RuleBasedStateMachine):
+
+class ListMachine(RuleBasedStateMachine):
+    """Press any buttons in a stack of lists, while what is in them changes."""
+
+    player: Player
+
+    def done(self) -> dict[str, int]:
+        """Return how often each thing was done that a second press has to confirm."""
+        raise NotImplementedError
+
+    @rule(
+        actions=st.lists(st.sampled_from([*Action, *[Action.CONFIRM] * 4]), min_size=5, max_size=25)
+    )
+    def press(self, actions: list[Action]) -> None:
+        for action in actions:
+            asked, before = self.player.pages.notice, self.done()
+            self.player.press(action)
+            did = [what for what, often in self.done().items() if often > before[what]]
+            # Nothing of this happens unless the last line asked for it right before.
+            assert all(asked.endswith(f" again: {what}") for what in did), (asked, did)
+            self.the_cursor_stands_on_a_row_that_shows()
+
+    @rule()
+    def other_news(self) -> None:
+        self.player.pages.say("Controller disconnected")
+
+    @invariant()
+    def the_cursor_stands_on_a_row_that_shows(self) -> None:
+        page, level = self.player.pages.now()
+        if page.rows:
+            assert not page.rows[level.cursor].header
+            assert 0 <= level.top <= max(0, page.scrolled - page.room)
+            if level.cursor < page.scrolled:
+                assert level.top <= level.cursor < level.top + page.room
+
+
+def test_browser_state_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify cursor bounds, non-selectable headers, scrolling, and two-press safety."""
+    monkeypatch.setattr("tubeplay.screens.browser.VISIBLE", 5)
+    touch(
+        tmp_path,
+        *(f"nintendo_nes/{name}.nes" for name in ("Contra", "Mario", "Zelda")),
+        *(f"nintendo_snes/{name}.sfc" for name in ("ActRaiser", "Alpha", "Beta", "Hacks/Mod")),
+        *(f"nintendo_n64/{name}.z64" for name in ("Banjo", "FZero")),
+        *(f"sega_smd/{name}.md" for name in ("Aladdin", "Sonic", "Streets")),
+    )
+
+    class BrowserMachine(ListMachine):
         def __init__(self) -> None:
             super().__init__()
             favorites = (
@@ -429,173 +451,82 @@ def test_browser_state_machine(tmp_path: Path) -> None:
             )
             recents = ("nintendo_n64/Banjo.z64", "nintendo_nes/Zelda.nes")
             LISTS.change(lambda _: Lists(favorites, recents))
-            self.has_audio = True
-            self.browser = Browser(
-                library,
-                visible=5,
-                values=lambda: (
-                    {Setting.VOLUME: "100%", Setting.SOUND: "On"} if self.has_audio else {}
-                ),
-            )
+            self.browser = BrowserPlayer(tmp_path)
+            self.player = self.browser
 
-        @rule(action=st.sampled_from(list(Action)))
-        def press(self, action: Action) -> None:
-            prior_notice = self.browser.notice
-            prior_selected = self.browser.selected
-            prior_place = self.browser.page.place
-            prior = LISTS.now()
-
-            result = self.browser.act(action)
-
-            # Exit must never fire without the immediately preceding EXIT_AGAIN prompt on Exit.
-            if result is Exit.EXIT:
-                assert prior_notice == EXIT_AGAIN
-                assert prior_selected is not None and prior_selected.open is Exit.EXIT
-
-            # Removing a favorite or recent requires the matching confirmation notice.
-            if len(LISTS.now().favorites) < len(prior.favorites):
-                assert prior_notice == REMOVE_AGAIN.format("Favorites")
-            if len(LISTS.now().recents) < len(prior.recents):
-                assert prior_notice == REMOVE_AGAIN.format("Recents")
-                assert prior_place == GameList("recents")
+        def done(self) -> dict[str, int]:
+            lists = LISTS.now()
+            return {
+                "exit tubeplay": self.browser.app.did.count("exit"),
+                # Fewer of them is more. One that is added needs no question.
+                "remove from Favorites": -len(lists.favorites),
+                "remove from Recents": -len(lists.recents),
+            }
 
         @rule()
-        def refresh(self) -> None:
-            self.browser.refresh()
+        def reload(self) -> None:
+            self.browser.library.reload()
 
-        @rule()
-        def inject_external_notice(self) -> None:
-            self.browser.notice = "Volume 105%"
+        @rule(volume=st.sampled_from(["", "100%"]))
+        def toggle_tv_audio(self, volume: str) -> None:
+            self.browser.app.volume = volume
 
-        @rule(enabled=st.booleans())
-        def toggle_tv_audio(self, enabled: bool) -> None:
-            self.has_audio = enabled
+        @rule(stood=st.floats(0, 20))
+        def draw(self, stood: float) -> None:
+            draw.browser(self.player.pages, LOOK, stood, self.browser.browser.words())
 
-        @invariant()
-        def cursor_and_scroll_stay_valid(self) -> None:
-            assert self.browser.stack
-            page = self.browser.page
-            if not page.rows:
-                return
-            assert 0 <= page.cursor < len(page.rows)
-            assert not page.rows[page.cursor].header
-            room = self.browser.room(page)
-            max_top = max(0, page.scrolled - room)
-            assert 0 <= page.top <= max_top
-            if page.cursor < page.scrolled:
-                assert page.top <= page.cursor < page.top + room
-
-    run_state_machine_as_test(BrowserMachine, settings=STATEFUL)
+    run_state_machine_as_test(BrowserMachine, settings=LISTS_PBT)
 
 
-def test_ingame_menu_state_machine(tmp_path: Path) -> None:
-    """Verify screen cursors, live section updates, two-press guards, and renderer safety."""
-    sample_options = [
-        core_options.LiveOption("opt_a", "Blending", "merge", (("off", "Off"), ("merge", "Merge"))),
-        core_options.LiveOption(
-            "opt_b", "Audio", "on", (("off", "Off"), ("on", "On")), restart=True
-        ),
-    ]
-    sample_settings = [
-        MenuSetting("filter", "Analog filter", "Off"),
-        MenuSetting("volume", "Volume", "100%"),
-        MenuSetting("fixed", "Locked", "Off", info="Unavailable", fixed=True),
-    ]
+def test_ingame_menu_state_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify cursors, live section updates, two-press guards, and drawing."""
+    monkeypatch.setattr(paths, "CORE_OPTIONS", tmp_path / "core-options")
+    monkeypatch.setattr("tubeplay.screens.menu.CAPTURE_SECONDS", 0.0)
+    cheats = [Cheat(f"Cheat {number}", str(number)) for number in range(12)]
 
-    class InGameMenuMachine(RuleBasedStateMachine):
+    class MenuMachine(ListMachine):
         def __init__(self) -> None:
             super().__init__()
-            for old in tmp_path.iterdir():
-                old.unlink()
-            (tmp_path / "Super Mario World.state").write_bytes(b"state")
-            self.menu = InGameMenu(
-                "Super Mario World",
-                "Super Nintendo",
-                tmp_path,
-                "Super Mario World",
-                has_options=True,
-                fast_forward=True,
-                has_states=True,
-                has_reset=True,
-            )
-            self.menu.set_options(sample_options, {}, per_game=False)
-            self.menu.set_discs(["Disc 1", "Disc 2", "Disc 3"], 0)
-            self.menu.set_cheats([f"Cheat {i}" for i in range(12)], [0, 3])
-            self.menu.set_settings(sample_settings)
+            self.menu = MenuPlayer(tmp_path, *cheats, drive=(0, 3))
+            self.player = self.menu
+            for slot in range(states.SLOTS):
+                self.toggle_slot(slot, slot == 0)
 
-        @rule(action=st.sampled_from(list(Action)))
-        def press(self, action: Action) -> None:
-            prior_notice = self.menu.notice
-            prior_slot = self.menu.slot_cursor
-            cmd = self.menu.act(action)
-            if cmd is None:
-                return
-            expected_confirm = {
-                CommandKind.CONSOLE_RESET: RESET_AGAIN,
-                CommandKind.RELAUNCH: RELAUNCH_AGAIN,
-                CommandKind.CLOSE: CLOSE_AGAIN,
-                CommandKind.LOAD_SLOT: LOAD_AGAIN.format(prior_slot),
-                CommandKind.DELETE_SLOT: DELETE_AGAIN.format(prior_slot),
-            }.get(cmd.kind)
-            if expected_confirm is not None:
-                assert prior_notice == expected_confirm
+        def done(self) -> dict[str, int]:
+            did, slots = self.menu.did, states.list_slots(self.menu.menu.states, GAME.name)
+            return {
+                "reset the console": did.count("reset"),
+                "relaunch the game": did.count("relaunch"),
+                "close the game": did.count("close"),
+                **{f"load Slot {n}": self.menu.running.did.count(f"load {n}") for n in range(10)},
+                **{f"delete Slot {one.slot}": not one.exists for one in slots},
+            }
+
+        @rule(place=st.sampled_from(["save", "load", "discs", "cheats", "options", "settings"]))
+        def go_to(self, place: str) -> None:
+            """Random buttons alone rarely get there."""
+            self.menu.pages.restart()
+            self.menu.pages.open(place)
 
         @rule(slot=st.integers(0, 9), present=st.booleans())
-        def toggle_slot_file(self, slot: int, present: bool) -> None:
-            suffix = ".state" if slot == 0 else f".state{slot}"
-            path = tmp_path / f"Super Mario World{suffix}"
+        def toggle_slot(self, slot: int, present: bool) -> None:
+            path = states.state_path(self.menu.menu.states, GAME.name, slot)
             if present:
                 path.write_bytes(b"state")
             else:
                 path.unlink(missing_ok=True)
-            self.menu.refresh()
 
-        @rule(present=st.booleans())
-        def toggle_current_slot(self, present: bool) -> None:
-            self.toggle_slot_file(self.menu.slot_cursor, present)
+        @rule(discs=st.integers(0, 3), count=st.integers(0, 12), volume=st.sampled_from(["", "9%"]))
+        def change_sections(self, discs: int, count: int, volume: str) -> None:
+            self.menu.running.drive = (0, discs) if discs else None
+            self.menu.session.cheats = cheats[:count]
+            self.menu.app.volume = volume
 
-        @rule(
-            has_options=st.booleans(),
-            disc_count=st.integers(0, 3),
-            has_cheats=st.booleans(),
-            has_settings=st.booleans(),
-        )
-        def update_live_sections(
-            self, has_options: bool, disc_count: int, has_cheats: bool, has_settings: bool
-        ) -> None:
-            self.menu.set_options(sample_options if has_options else [], {}, per_game=False)
-            self.menu.set_discs([f"Disc {i + 1}" for i in range(disc_count)], 0)
-            self.menu.set_cheats(
-                ["Cheat 0", "Cheat 1"] if has_cheats else [], [0] if has_cheats else []
-            )
-            self.menu.set_settings(sample_settings[:1] if has_settings else [])
+        @rule(stood=st.floats(0, 20))
+        def draw(self, stood: float) -> None:
+            draw.menu(self.player.pages, LOOK, stood)
 
-        @rule()
-        def inject_external_notice(self) -> None:
-            self.menu.notice = "Controller disconnected"
-
-        @rule()
-        def render_frame(self) -> None:
-            pixels = self.menu.render()
-            assert len(pixels) == 320 * 240 * 4
-
-        @invariant()
-        def active_cursor_is_in_bounds(self) -> None:
-            screen = self.menu.screen
-            if screen is ScreenKind.MAIN:
-                assert 0 <= self.menu.main_cursor < len(self.menu.main_items)
-            elif screen in (ScreenKind.SAVE, ScreenKind.LOAD):
-                assert 0 <= self.menu.slot_cursor < 10
-            elif screen is ScreenKind.OPTIONS:
-                assert 0 <= self.menu.option_cursor < self.menu._option_row_count()
-            elif screen is ScreenKind.DISCS:
-                assert 0 <= self.menu.disc_cursor < len(self.menu.discs)
-            elif screen is ScreenKind.CHEATS:
-                assert 0 <= self.menu.cheat_cursor < len(self.menu.cheats)
-            elif screen is ScreenKind.SETTINGS:
-                assert 0 <= self.menu.setting_cursor < len(self.menu.settings)
-
-    run_state_machine_as_test(InGameMenuMachine, settings=STATEFUL)
+    run_state_machine_as_test(MenuMachine, settings=LISTS_PBT)
 
 
 def test_tuner_state_machine() -> None:

@@ -1,4 +1,4 @@
-"""Placing the signal from the TV, with the gamepad. Draws nothing itself.
+"""Placing the signal from the TV, with the gamepad.
 
 A new signal position needs new CRT modes, and the TV goes dark while they
 load. So the player first moves a preview of the test pattern, then tries the
@@ -9,10 +9,14 @@ Only a confirmed position is saved.
 
 from dataclasses import dataclass, replace
 from enum import Enum, auto
+from typing import Any
 
 from tubeplay.base.settings import SIGNAL_WIDTH, SIGNAL_X, SIGNAL_Y, SIGNAL_Y_50
 from tubeplay.base.timing import TvSignal
-from tubeplay.screens.browser import Action
+from tubeplay.screens import icons
+from tubeplay.screens.draw import HEIGHT, WIDTH, Scene
+from tubeplay.screens.palettes import Palette
+from tubeplay.screens.window import Action
 
 KEEP_SECONDS = 15.0
 X_STEP = 3  # Thousandths of the width: the smallest move that shows.
@@ -44,6 +48,11 @@ class Tuner:
     @property
     def chosen(self) -> TvSignal:
         return self.wanted or self.applied
+
+    @property
+    def setting(self) -> dict[str, Any]:
+        """Return the signal that the TV has now, by the name of its setting."""
+        return {"signal_50" if self.slow else "signal": self.applied}
 
     @property
     def deciding(self) -> bool:
@@ -115,3 +124,67 @@ class Tuner:
         chosen = self.chosen
         share = chosen.width / self.applied.width
         return chosen.x * share - self.applied.x, chosen.y - self.applied.y, share
+
+
+def pattern(look: Palette) -> Scene:
+    """Draw the test pattern, and say what it is for."""
+    scene = Scene()
+    _marks(scene)
+    scene.text(76, 100, "White box: picture area", look.bright)
+    scene.text(76, 112, "It should touch the", look.text)
+    scene.text(76, 122, "edges of the screen.", look.text)
+    return scene
+
+
+def scene(tuner: Tuner, look: Palette, now: float, *, both: bool) -> Scene:
+    """Draw the test pattern where the chosen signal would put it, and the choice."""
+    scene = Scene()
+    scene.preview = tuner.preview()
+    _marks(scene)
+    scene.preview = None
+    lines = words(tuner, now, both=both)
+    # The pattern can lie under the words now.
+    scene.box(36, 92, 248, 12 * len(lines) + 8, look.panel)
+    for number, line in enumerate(lines):
+        scene.line(44, 98 + 12 * number, line, look.text if number else look.accent, look)
+    return scene
+
+
+def words(tuner: Tuner, now: float, *, both: bool) -> list[str]:
+    """Return what the signal screen says. A line has room for 232 pixels."""
+    if tuner.deciding:
+        left = tuner.seconds_left(now)
+        wait = "The TV is changing..." if left is None else f"Going back in {left} s"
+        return ["Keep this picture?", f"{icons.CONFIRM} Keep   {icons.BACK} Undo", wait]
+    place = tuner.chosen
+    lines = [
+        f"Signal for {50 if tuner.slow else 60} Hz games",
+        f"Left/right {place.x:+d}   Up/down {place.y:+d}",
+        f"Width {place.width}%   {icons.L} {icons.R}",
+        # The pattern moves at once. The TV's signal does not.
+        f"Preview only. {icons.CONFIRM} Try it",
+        f"{icons.BACK} Leave",
+    ]
+    if both:
+        lines.append(f"{icons.NORTH} {60 if tuner.slow else 50} Hz games")
+    return lines
+
+
+def _marks(scene: Scene) -> None:
+    """Draw the edges of the picture area, a grid, and a circle's box."""
+    grey, white, black = (72, 72, 72), (255, 255, 255), (0, 0, 0)
+    for x in range(0, WIDTH, 20):
+        scene.box(x, 0, 0.5, HEIGHT, grey)
+    for y in range(0, HEIGHT, 20):
+        scene.box(0, y, WIDTH, 1, grey)
+    for inset, colour in ((0, white), (8, (255, 64, 64)), (16, (64, 255, 64))):
+        width, height = WIDTH - 2 * inset, HEIGHT - 2 * inset
+        scene.box(inset, inset, width, 1, colour)
+        scene.box(inset, HEIGHT - inset - 1, width, 1, colour)
+        scene.box(inset, inset, 0.8, height, colour)
+        scene.box(WIDTH - inset - 0.8, inset, 0.8, height, colour)
+    bars = ((255, 0, 0), (0, 255, 0), (0, 0, 255), white, (128, 128, 128), (32, 32, 32))
+    for number, colour in enumerate(bars):
+        scene.box(70 + number * 30, 60, 30, 30, colour)
+    for line in range(24):
+        scene.box(70, 150 + line, 180, 1, white if line % 2 else black)

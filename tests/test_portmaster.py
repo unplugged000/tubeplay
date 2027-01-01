@@ -12,13 +12,13 @@ from typing import Any
 
 import pytest
 
+from tests.player import BrowserPlayer
 from tubeplay.base import paths
 from tubeplay.games import portmaster
 from tubeplay.games.library import Library
 from tubeplay.games.systems import PORTS
 from tubeplay.input import gptokeyb
 from tubeplay.play.stage import StageSpec
-from tubeplay.screens.browser import Action, Browser
 
 
 def make_zip(files: dict[str, bytes]) -> bytes:
@@ -291,12 +291,9 @@ def test_install_uninstall_and_browser_scanning(
     assert games[0].title == "L'Abbaye des Morts"
     assert games[0].key == "ports/Abbaye.sh"
 
-    browser = Browser(library)
-    assert "Ports" in [r.label for r in browser.page.rows]
-    while browser.selected is not None and browser.selected.label != "Ports":
-        browser.act(Action.DOWN)
-    browser.act(Action.CONFIRM)
-    assert [r.label for r in browser.page.rows] == ["L'Abbaye des Morts"]
+    player = BrowserPlayer(library.root)
+    player.go("Ports")
+    assert player.labels == ["L'Abbaye des Morts"]
 
     ready = portmaster.prepare(installed_script, tmp_path, tmp_path / "saves/ports/a")
     spec = StageSpec.from_port(installed_script, *ready)

@@ -11,6 +11,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from tubeplay.screens.draw import Scene
+
 WORD = "tubeplay"
 COLOUR = (72, 76, 104)
 # How long the word stays in one place.
@@ -25,7 +27,6 @@ _ACROSS, _DOWN = 320 - 2 * _LEFT - 8 * len(WORD), 240 - 2 * _TOP - 8
 class Saver:
     """Knows when the picture last changed by the player's hand."""
 
-    minutes: int = 0
     clock: Callable[[], float] = time.monotonic
     dark: bool = False
     # When the player last did something, or when the picture went dark.
@@ -40,13 +41,14 @@ class Saver:
         self.since = self.clock()
         return woke
 
-    def rest(self) -> bool:
-        """Go dark once the picture has stood still for long enough. Return whether it is dark."""
-        if not self.dark and self.minutes and self.clock() - self.since >= 60 * self.minutes:
+    def rest(self, minutes: int) -> None:
+        """Go dark once the picture has stood still for long enough. 0 minutes: never."""
+        if not self.dark and minutes and self.clock() - self.since >= 60 * minutes:
             self.dark, self.since = True, self.clock()
-        return self.dark
 
-    def place(self) -> tuple[int, int]:
-        """Return where the word stands now. It never stays, so it cannot burn in either."""
+    def scene(self) -> Scene:
+        """Return the word where it stands now. It never stays, so it cannot burn in either."""
         hop = int((self.clock() - self.since) / HOP_SECONDS)
-        return _LEFT + hop * 89 % _ACROSS, _TOP + hop * 55 % _DOWN
+        scene = Scene()
+        scene.text(_LEFT + hop * 89 % _ACROSS, _TOP + hop * 55 % _DOWN, WORD, COLOUR)
+        return scene

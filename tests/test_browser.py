@@ -1,369 +1,311 @@
+"""The TV browser's lists, and what every list on the TV has in common."""
+
 import os
 from pathlib import Path
 
 import pytest
 
+from tests.player import BrowserPlayer
 from tests.test_recomps import cartridge
-from tubeplay.base import paths
-from tubeplay.base.settings import Filter, Scheme
+from tubeplay.base import paths, settings
+from tubeplay.base.settings import Filter
 from tubeplay.games import recomps
-from tubeplay.games.library import Game, Library
+from tubeplay.games.library import Library
 from tubeplay.games.originals import Found
 from tubeplay.games.records import LISTS, Lists
-from tubeplay.games.systems import BY_FOLDER
-from tubeplay.screens import icons, tv
-from tubeplay.screens.browser import (
-    EXIT_AGAIN,
-    NO_AUDIO,
-    REMOVE_AGAIN,
-    Action,
-    Browser,
-    Change,
-    Exit,
-    FilterChoice,
-    Setting,
-    SwitchEmulator,
-    Tool,
-    plain,
-)
+from tubeplay.screens import browser as module
+from tubeplay.screens import icons
+from tubeplay.screens.browser import NO_AUDIO
+from tubeplay.screens.draw import NARROW, TEXT_WIDTH, plain
+from tubeplay.screens.pages import Page
+from tubeplay.screens.window import Action
+
+EXIT = f"{icons.CONFIRM} again: exit tubeplay"
+REMOVE = f"{icons.SELECT} again: remove from Favorites"
+
+
+def touch(root: Path, *games: str) -> Path:
+    for game in games:
+        path = root / "roms" / game
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    return root
 
 
 @pytest.fixture
-def browser(tmp_path: Path) -> Browser:
-    folder = tmp_path / "roms/nintendo_snes"
-    (folder / "Hacks").mkdir(parents=True)
+def short(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the lists on the TV five rows long."""
+    monkeypatch.setattr(module, "VISIBLE", 5)
+
+
+@pytest.fixture
+def player(tmp_path: Path, short: None) -> BrowserPlayer:  # noqa: ARG001 - it has to run
     names = [f"Alpha {n:02}" for n in range(12)] + ["Beta", "Bravo", "3D Game", "Zulu"]
-    for name in names:
-        (folder / f"{name}.sfc").touch()
-    (folder / "Hacks/Mario.sfc").touch()
-    return Browser(Library(tmp_path), visible=5)
+    games = [f"nintendo_snes/{name}.sfc" for name in (*names, "Hacks/Mario")]
+    return BrowserPlayer(touch(tmp_path, *games))
 
 
-def press(
-    browser: Browser, *actions: Action
-) -> Game | Exit | Tool | Change | FilterChoice | Scheme | SwitchEmulator | None:
-    result = None
-    for action in actions:
-        result = browser.act(action)
-    return result
+def test_home_lists_only_systems_with_games(player: BrowserPlayer) -> None:
+    assert player.labels == ["Favorites", "Recents", "Super Nintendo", "Settings", "Exit"]
 
 
-def label(browser: Browser) -> str:
-    assert browser.selected is not None
-    return browser.selected.label
-
-
-def open_snes(browser: Browser) -> None:
-    press(browser, Action.DOWN, Action.DOWN, Action.CONFIRM)
-
-
-def test_home_lists_only_systems_with_games(browser: Browser) -> None:
-    assert [row.label for row in browser.page.rows] == [
-        "Favorites",
-        "Recents",
-        "Super Nintendo",
-        "Settings",
-        "Exit",
-    ]
-
-
-def test_exit_asks_once(browser: Browser) -> None:
+def test_exit_asks_once(player: BrowserPlayer) -> None:
     """It is one press away from the first row, and it switches the TV off."""
-    assert press(browser, Action.UP, Action.CONFIRM) is None
-    assert browser.notice == EXIT_AGAIN
+    player.press(Action.UP, Action.CONFIRM)
+    assert (player.pages.notice, player.pages.danger, player.app.did) == (EXIT, True, [])
     # Anything else is an answer too: no.
-    assert press(browser, Action.DOWN, Action.UP, Action.CONFIRM) is None
-    # The volume's news took the place of the question.
-    browser.notice = "Volume 105%"
-    assert press(browser, Action.CONFIRM) is None
-    assert browser.notice == EXIT_AGAIN
-    assert press(browser, Action.CONFIRM) is Exit.EXIT
+    player.press(Action.DOWN, Action.UP, Action.CONFIRM)
+    assert player.app.did == []
+    # Other news took the place of the question.
+    player.pages.say("Controller disconnected")
+    player.press(Action.CONFIRM)
+    assert (player.pages.notice, player.app.did) == (EXIT, [])
+    player.press(Action.CONFIRM)
+    assert player.app.did == ["exit"]
 
 
-def test_settings_and_exit_stay_on_the_screen(tmp_path: Path) -> None:
-    for name in ("nes/A.nes", "snes/A.sfc", "n64/A.z64", "gb/A.gb", "gbc/A.gbc", "gba/A.gba"):
-        game = tmp_path / f"roms/nintendo_{name}"
-        game.parent.mkdir(parents=True)
-        game.touch()
-    browser = Browser(Library(tmp_path), visible=8)
-    page = browser.page
+def test_settings_and_exit_stay_on_the_screen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "VISIBLE", 8)
+    files = ("nes/A.nes", "snes/A.sfc", "n64/A.z64", "gb/A.gb", "gbc/A.gbc", "gba/A.gba")
+    player = BrowserPlayer(touch(tmp_path, *[f"nintendo_{name}" for name in files]))
+    page, count = player.page, len(player.page.rows)
     # Favorites, Recents and the systems have five rows, and share them.
-    count = len(page.rows)
-    assert (browser.room(page), page.scrolled, count) == (5, count - 2, count)
+    assert (page.room, page.scrolled) == (5, count - 2)
     assert count > 8
-    assert browser.below() == page.scrolled - 5
+    assert player.browser.words()[0] == f"{page.scrolled - 5} more systems below"
     for _ in range(count):
-        if page.cursor < page.scrolled:
-            assert page.top <= page.cursor < page.top + 5
-        assert 0 <= page.top <= page.scrolled - 5
-        press(browser, Action.DOWN)
-    assert (page.cursor, page.top) == (0, 0)
+        level = player.level
+        if level.cursor < page.scrolled:
+            assert level.top <= level.cursor < level.top + 5
+        assert 0 <= level.top <= page.scrolled - 5
+        player.press(Action.DOWN)
+    assert (player.level.cursor, player.level.top) == (0, 0)
     # From the first row to Exit: the systems stay where they are.
-    press(browser, Action.UP)
-    assert (label(browser), page.top) == ("Exit", 0)
-    press(browser, Action.UP, Action.UP)
-    assert (page.cursor, page.top) == (page.scrolled - 1, page.scrolled - 5)
-    assert browser.below() == 0
+    player.press(Action.UP)
+    assert (player.row.label, player.level.top) == ("Exit", 0)
+    player.press(Action.UP, Action.UP)
+    assert (player.level.cursor, player.level.top) == (page.scrolled - 1, page.scrolled - 5)
+    assert player.browser.words()[0] == ""
     # A page ends at the last system, and only the next one goes on to Exit.
-    press(browser, Action.PAGE_UP, Action.DOWN, Action.DOWN, Action.PAGE_DOWN)
-    assert page.cursor == page.scrolled - 1
-    press(browser, Action.PAGE_DOWN)
-    assert label(browser) == "Exit"
-    press(browser, Action.PAGE_UP)
-    assert page.cursor == page.scrolled - 1
+    player.press(Action.PAGE_UP, Action.DOWN, Action.DOWN, Action.PAGE_DOWN)
+    assert player.level.cursor == page.scrolled - 1
+    player.press(Action.PAGE_DOWN)
+    assert player.row.label == "Exit"
+    player.press(Action.PAGE_UP)
+    assert player.level.cursor == page.scrolled - 1
 
 
 def test_a_favorite_is_marked_where_others_are_not(tmp_path: Path) -> None:
-    folder = tmp_path / "roms/nintendo_snes"
-    (folder / "Hacks").mkdir(parents=True)
-    for name in ("One", "Two", "Hacks/Three"):
-        (folder / f"{name}.sfc").touch()
     keys = ["nintendo_snes/One.sfc", "nintendo_snes/Two.sfc"]
+    touch(tmp_path, *keys, "nintendo_snes/Hacks/Three.sfc")
     LISTS.change(lambda _: Lists((keys[0],), tuple(keys)))
-    browser = Browser(Library(tmp_path))
+    player = BrowserPlayer(tmp_path)
 
     def marked() -> list[str]:
-        return [row.label for row in browser.page.rows if browser.marked(row)]
+        return [row.label for row in player.page.rows if row.heart]
 
     assert marked() == []
-    press(browser, Action.DOWN, Action.CONFIRM)
-    assert (browser.page.title, marked()) == ("Recents", ["One"])
-    press(browser, Action.BACK, Action.DOWN, Action.CONFIRM)
-    assert (browser.page.title, marked()) == ("Super Nintendo", ["One"])
-    press(browser, Action.DOWN, Action.DOWN, Action.FAVORITE)
+    player.go("Recents")
+    assert (player.title, marked()) == ("Recents", ["One"])
+    player.press(Action.BACK)
+    player.go("Super Nintendo")
+    assert (player.title, marked()) == ("Super Nintendo", ["One"])
+    player.to("Two")
+    player.press(Action.FAVORITE)
     assert marked() == ["One", "Two"]
-    press(browser, Action.REMOVE, Action.REMOVE)
+    player.press(Action.REMOVE, Action.REMOVE)
     assert marked() == ["One"]
     # In Favorites every game is one.
-    press(browser, Action.BACK, Action.UP, Action.UP, Action.CONFIRM)
-    assert (browser.page.title, marked()) == ("Favorites", [])
+    player.press(Action.BACK)
+    player.go("Favorites")
+    assert (player.title, marked()) == ("Favorites", [])
 
 
-def test_settings_hold_the_signal_position_and_the_audio(browser: Browser) -> None:
-    assert press(browser, Action.UP, Action.UP, Action.CONFIRM) is None
-    assert browser.page.title == "Settings"
-    labels = [row.label for row in browser.page.rows]
-    assert labels == ["Signal Position", "Audio", "Colors", "Analog Filters"]
-    assert press(browser, Action.CONFIRM) is Tool.SIGNAL
-    assert browser.page.title == "Settings"  # The signal screen comes back to it.
+def test_settings_hold_the_signal_position_and_the_audio(player: BrowserPlayer) -> None:
+    player.go("Settings")
+    assert player.labels == ["Signal Position", "Audio", "Colors", "Analog Filters"]
+    player.go("Signal Position")
+    assert player.app.did.pop() == "tuner"
+    assert player.title == "Settings"  # The signal screen comes back to it.
     # The sound comes from the PC: there is nothing to set on the TV.
-    assert press(browser, Action.DOWN, Action.CONFIRM) is None
-    assert (browser.page.title, browser.message) == ("Settings", NO_AUDIO)
-    press(browser, Action.CONFIRM)
-    assert browser.message is None
+    player.go("Audio")
+    assert (player.title, player.pages.message) == ("Settings", NO_AUDIO)
+    player.press(Action.CONFIRM)
+    assert player.pages.message is None
 
-    sound = {Setting.VOLUME: "100%", Setting.SOUND: "On"}
-    browser.values = lambda: sound
-    press(browser, Action.CONFIRM)
-    assert browser.page.title == "Audio"
-    assert [(row.label, browser.value(row)) for row in browser.page.rows] == [
-        ("Volume", "100%"),
-        ("Sound", "On"),
-    ]
+    player.app.volume = "100%"
+    player.press(Action.CONFIRM)
+    assert (player.title, player.values) == ("Audio", {"Volume": "100%", "Sound": "On"})
     # Left and Right change a setting. They turn no page here.
-    assert press(browser, Action.PAGE_DOWN) == Change(Setting.VOLUME, 1)
-    assert press(browser, Action.PAGE_UP) == Change(Setting.VOLUME, -1)
-    assert press(browser, Action.CONFIRM) == Change(Setting.VOLUME, 0)
-    assert press(browser, Action.DOWN, Action.CONFIRM) == Change(Setting.SOUND, 0)
-    assert press(browser, Action.PAGE_UP) == Change(Setting.SOUND, -1)
-    assert label(browser) == "Sound"
-    assert press(browser, Action.DOWN) is None
-    assert label(browser) == "Volume"
-    press(browser, Action.BACK)
-    assert (browser.page.title, label(browser)) == ("Settings", "Audio")
-    assert browser.value(browser.page.rows[0]) == ""  # No setting, no value.
-    press(browser, Action.BACK)
-    assert (browser.page.title, label(browser)) == ("tubeplay", "Settings")
+    player.press(Action.PAGE_DOWN, Action.PAGE_UP, Action.CONFIRM)
+    assert player.app.did == [("volume", 1), ("volume", -1), ("volume", 0)]
+    player.press(Action.DOWN, Action.CONFIRM, Action.PAGE_UP)
+    assert player.app.did[3:] == [("mute", 0), ("mute", -1)]
+    assert player.row.label == "Sound"
+    player.press(Action.DOWN)
+    assert player.row.label == "Volume"
+    player.press(Action.BACK)
+    assert (player.title, player.row.label) == ("Settings", "Audio")
+    player.press(Action.BACK)
+    assert (player.title, player.row.label) == ("tubeplay", "Settings")
 
 
-def test_a_system_gets_an_analog_filter(tmp_path: Path, browser: Browser) -> None:
-    snes = BY_FOLDER["nintendo_snes"]
-    chosen: dict[str, Filter] = {}
-    browser.filters = lambda: chosen
-    press(browser, Action.UP, Action.UP, Action.CONFIRM, Action.UP, Action.CONFIRM)
-    assert browser.page.title == "Analog Filters"
-    assert [(row.label, browser.value(row)) for row in browser.page.rows] == [
-        ("Super Nintendo", "Off")
-    ]
-    press(browser, Action.CONFIRM)
-    assert (browser.page.title, label(browser)) == ("Super Nintendo", "Off")
-    assert press(browser, Action.DOWN) is None
-    assert press(browser, Action.CONFIRM) == FilterChoice(snes, Filter.SNES_COMPOSITE)
-    chosen[snes.folder] = Filter.SNES_COMPOSITE
-    values = [browser.value(row) for row in browser.page.rows]
-    assert values == ["", "Chosen", "", "", ""]
-    press(browser, Action.BACK)
-    assert browser.value(browser.page.rows[0]) == "SNES Composite"
-    press(browser, Action.CONFIRM)
-    assert label(browser) == "SNES Composite"  # The cursor stands on the one in use.
+def test_a_system_gets_an_analog_filter(tmp_path: Path, player: BrowserPlayer) -> None:
+    player.go("Settings", "Analog Filters")
+    assert (player.title, player.values) == ("Analog Filters", {"Super Nintendo": "Off"})
+    player.press(Action.CONFIRM)
+    assert (player.title, player.row.label) == ("Super Nintendo", "Off")
+    player.press(Action.DOWN, Action.CONFIRM)
+    assert settings.load().filters == {"nintendo_snes": Filter.SNES_COMPOSITE}
+    assert list(player.values.values()) == ["", "Chosen", "", "", ""]
+    player.press(Action.BACK)
+    assert player.values == {"Super Nintendo": "SNES Composite"}
+    player.press(Action.CONFIRM)
+    assert player.row.label == "SNES Composite"  # The cursor stands on the one in use.
 
     # Nothing to filter in the picture of this one, and nothing else is there.
-    (tmp_path / "other/roms/nintendo_n64").mkdir(parents=True)
-    (tmp_path / "other/roms/nintendo_n64/Game.z64").touch()
-    alone = Browser(Library(tmp_path / "other"))
-    press(alone, Action.UP, Action.UP, Action.CONFIRM)
-    assert [row.label for row in alone.page.rows] == ["Signal Position", "Audio", "Colors"]
+    alone = BrowserPlayer(touch(tmp_path / "other", "nintendo_n64/Game.z64"))
+    alone.go("Settings")
+    assert alone.labels == ["Signal Position", "Audio", "Colors"]
 
 
-def test_folders_come_first_and_open(browser: Browser) -> None:
-    open_snes(browser)
-    assert [row.label for row in browser.page.rows][:3] == ["Hacks", "3D Game", "Alpha 00"]
-    press(browser, Action.CONFIRM)
-    assert browser.page.title == "Hacks"
-    game = press(browser, Action.CONFIRM)
-    assert isinstance(game, Game)
-    assert game.title == "Mario"
-    press(browser, Action.BACK, Action.BACK, Action.BACK)
-    assert browser.page.title == "tubeplay"
+def test_folders_come_first_and_open(player: BrowserPlayer) -> None:
+    player.go("Super Nintendo")
+    assert player.labels[:3] == ["Hacks", "3D Game", "Alpha 00"]
+    player.press(Action.CONFIRM)
+    assert player.title == "Hacks"
+    player.press(Action.CONFIRM)
+    assert player.app.did == ["Mario"]
+    player.press(Action.BACK, Action.BACK, Action.BACK)
+    assert player.title == "tubeplay"
 
 
-def test_paging_keeps_the_cursor_visible(browser: Browser) -> None:
-    open_snes(browser)
-    page = browser.page
+def test_paging_keeps_the_cursor_visible(player: BrowserPlayer) -> None:
+    player.go("Super Nintendo")
     for action in (Action.PAGE_DOWN, Action.PAGE_DOWN, Action.DOWN, Action.PAGE_UP, Action.UP):
-        press(browser, action)
-        assert page.top <= page.cursor < page.top + 5
-    press(browser, *[Action.PAGE_DOWN] * 6)
-    assert label(browser) == "Zulu"
-    assert page.top == len(page.rows) - 5
-    press(browser, Action.DOWN)
-    assert (page.cursor, page.top) == (0, 0)
+        player.press(action)
+        assert player.level.top <= player.level.cursor < player.level.top + 5
+    player.press(*[Action.PAGE_DOWN] * 6)
+    assert player.row.label == "Zulu"
+    assert player.level.top == len(player.page.rows) - 5
+    player.press(Action.DOWN)
+    assert (player.level.cursor, player.level.top) == (0, 0)
 
 
-def test_letter_jump(browser: Browser) -> None:
-    open_snes(browser)
-    press(browser, Action.DOWN)
-    seen = [label(browser)]
+def test_letter_jump(player: BrowserPlayer) -> None:
+    player.go("Super Nintendo")
+    player.press(Action.DOWN)
+    seen = [player.row.label]
     for _ in range(3):
-        press(browser, Action.LETTER_DOWN)
-        seen.append(label(browser))
+        player.press(Action.LETTER_DOWN)
+        seen.append(player.row.label)
     assert seen == ["3D Game", "Alpha 00", "Beta", "Zulu"]
-    press(browser, Action.LETTER_UP)
-    assert label(browser) == "Beta"
-    press(browser, Action.DOWN, Action.LETTER_UP)
-    assert label(browser) == "Alpha 00"
+    player.press(Action.LETTER_UP)
+    assert player.row.label == "Beta"
+    player.press(Action.DOWN, Action.LETTER_UP)
+    assert player.row.label == "Alpha 00"
 
 
-def test_favorites(browser: Browser) -> None:
-    press(browser, Action.CONFIRM)
-    assert browser.message is not None
-    assert "empty" in browser.message
-    press(browser, Action.DOWN)  # Only confirm and back close a message.
-    assert browser.message is not None
-    press(browser, Action.BACK)
-    assert browser.message is None
-    open_snes(browser)
-    press(browser, Action.DOWN, Action.FAVORITE)
-    assert browser.notice == "Added to Favorites"
-    press(browser, Action.FAVORITE)
-    assert browser.notice == "Already in Favorites"
-    press(browser, Action.BACK, Action.UP, Action.UP, Action.CONFIRM)
-    assert browser.page.title == "Favorites"
-    press(browser, Action.REMOVE, Action.REMOVE)
-    assert browser.notice == "Removed from Favorites"
-    assert browser.page.title == "tubeplay"
-    assert not browser.lists.favorites
+def test_favorites(player: BrowserPlayer) -> None:
+    player.press(Action.CONFIRM)
+    assert "empty" in str(player.pages.message)
+    player.press(Action.DOWN)  # Only confirm and back close a message.
+    assert player.pages.message is not None
+    player.press(Action.BACK)
+    assert player.pages.message is None
+    player.go("Super Nintendo")
+    player.press(Action.DOWN, Action.FAVORITE)
+    assert player.pages.notice == "Added to Favorites"
+    player.press(Action.FAVORITE)
+    assert player.pages.notice == "Already in Favorites"
+    player.press(Action.BACK)
+    player.go("Favorites")
+    assert player.title == "Favorites"
+    player.press(Action.REMOVE, Action.REMOVE)
+    assert player.pages.notice == "Removed from Favorites"
+    assert player.title == "tubeplay"
+    assert not LISTS.now().favorites
 
 
 def test_one_press_of_select_removes_nothing(tmp_path: Path) -> None:
-    folder = tmp_path / "roms/nintendo_snes"
-    folder.mkdir(parents=True)
-    for name in ("One", "Three", "Two"):
-        (folder / f"{name}.sfc").touch()
     keys = tuple(f"nintendo_snes/{name}.sfc" for name in ("One", "Three", "Two"))
+    touch(tmp_path, *keys)
     LISTS.change(lambda _: Lists(keys, keys))
-    browser = Browser(Library(tmp_path))
-    press(browser, Action.CONFIRM)  # Favorites.
-    question = REMOVE_AGAIN.format("Favorites")
-    assert icons.width(question, tv.NARROW) <= tv.TEXT_WIDTH  # The line on the TV.
-    press(browser, Action.REMOVE)
-    assert browser.notice == question
-    assert browser.lists.favorites == keys
+    player = BrowserPlayer(tmp_path)
+    player.go("Favorites")
+    assert icons.width(REMOVE, NARROW) <= TEXT_WIDTH  # The line on the TV.
+
+    def asked() -> bool:
+        return player.pages.notice == REMOVE and player.pages.danger
+
+    player.press(Action.REMOVE)
+    assert asked()
     # Anything else is an answer too: no.
-    press(browser, Action.DOWN)
-    assert browser.notice is None
-    press(browser, Action.REMOVE)
-    assert browser.notice == question  # About Three now.
-    assert browser.lists.favorites == keys
-    press(browser, Action.UP, Action.DOWN, Action.REMOVE)
-    assert browser.notice == question
-    assert browser.lists.favorites == keys
-    # The TV browser writes the volume into the same line. The question is gone
-    # then, and so is the answer that the player would give to it.
-    browser.notice = "Volume 105%"
-    press(browser, Action.REMOVE)
-    assert browser.notice == question
-    assert browser.lists.favorites == keys
-    press(browser, Action.REMOVE)
-    assert browser.notice == "Removed from Favorites"
-    assert browser.lists.favorites == (
-        keys[0],
-        keys[2],
-    )
+    player.press(Action.DOWN)
+    assert player.pages.notice == ""
+    player.press(Action.REMOVE)
+    assert asked()  # About Three now.
+    player.press(Action.UP, Action.DOWN, Action.REMOVE)
+    assert asked()
+    # Other news takes the question away, and the answer that the player would give to it.
+    player.pages.say("Controller disconnected")
+    player.press(Action.REMOVE)
+    assert asked()
+    assert LISTS.now().favorites == keys
+    player.press(Action.REMOVE)
+    assert player.pages.notice == "Removed from Favorites"
+    assert LISTS.now().favorites == (keys[0], keys[2])
     # The cursor is on the next game now, which was not asked about.
-    assert label(browser) == "Two"
-    press(browser, Action.REMOVE)
-    assert browser.notice == question
-    assert browser.lists.favorites == (
-        keys[0],
-        keys[2],
-    )
+    assert player.row.label == "Two"
+    player.press(Action.REMOVE)
+    assert asked()
+    assert LISTS.now().favorites == (keys[0], keys[2])
 
     # Recents, and a favorite in the list of its system.
-    press(browser, Action.BACK, Action.DOWN, Action.CONFIRM)
-    assert browser.page.title == "Recents"
-    press(browser, Action.REMOVE)
-    assert browser.notice == REMOVE_AGAIN.format("Recents")
-    assert browser.lists.recents == keys
-    press(browser, Action.REMOVE)
-    assert browser.notice == "Removed from Recents"
-    assert browser.lists.recents == keys[1:]
-    press(browser, Action.BACK, Action.DOWN, Action.CONFIRM)
-    assert (browser.page.title, label(browser)) == ("Super Nintendo", "One")
-    press(browser, Action.REMOVE)
-    assert browser.notice == question
-    assert browser.lists.favorites == (
-        keys[0],
-        keys[2],
-    )
-    press(browser, Action.REMOVE)
-    assert browser.lists.favorites == (keys[2],)
+    player.press(Action.BACK)
+    player.go("Recents")
+    player.press(Action.REMOVE)
+    assert player.pages.notice == REMOVE.replace("Favorites", "Recents")
+    assert LISTS.now().recents == keys
+    player.press(Action.REMOVE)
+    assert player.pages.notice == "Removed from Recents"
+    assert LISTS.now().recents == keys[1:]
+    player.press(Action.BACK)
+    player.go("Super Nintendo")
+    assert player.row.label == "One"
+    player.press(Action.REMOVE)
+    assert asked()
+    assert LISTS.now().favorites == (keys[0], keys[2])
+    player.press(Action.REMOVE)
+    assert LISTS.now().favorites == (keys[2],)
     # A game that is no favorite has nothing to remove here.
-    press(browser, Action.REMOVE)
-    assert browser.notice is None
-    assert browser.lists.favorites == (keys[2],)
+    player.press(Action.REMOVE)
+    assert player.pages.notice == ""
+    assert LISTS.now().favorites == (keys[2],)
 
 
-def test_a_list_that_cannot_be_saved_says_so(
-    browser: Browser, monkeypatch: pytest.MonkeyPatch
+def test_a_choice_that_cannot_be_saved_says_so(
+    player: BrowserPlayer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def full(*_: object) -> None:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(paths, "write_atomic", full)
-    open_snes(browser)
-    press(browser, Action.DOWN, Action.FAVORITE)
-    assert "No space left" in str(browser.message)
-    assert browser.notice is None
-    assert not browser.lists.favorites
-
-
-def test_recents_follow_what_was_played(browser: Browser) -> None:
-    open_snes(browser)
-    game = press(browser, Action.DOWN, Action.CONFIRM)
-    assert isinstance(game, Game)
-    browser.played(game)
-    press(browser, Action.BACK, Action.UP, Action.CONFIRM)
-    assert [row.label for row in browser.page.rows] == ["3D Game"]
+    player.go("Super Nintendo")
+    player.press(Action.DOWN, Action.FAVORITE)
+    assert "No space left" in str(player.pages.message)
+    assert player.pages.notice == ""
+    assert not LISTS.now().favorites
 
 
 def test_a_missing_game_leaves_the_lists_working(tmp_path: Path) -> None:
-    (tmp_path / "roms").mkdir()
     gone = ("nintendo_nes/gone.nes",)
     LISTS.change(lambda _: Lists(gone, gone))
-    browser = Browser(Library(tmp_path))
-    press(browser, Action.CONFIRM)
-    assert browser.message is not None
+    player = BrowserPlayer(tmp_path)
+    player.press(Action.CONFIRM)
+    assert player.pages.message is not None
 
 
 def test_plain_text_fits_the_font() -> None:
@@ -373,14 +315,12 @@ def test_plain_text_fits_the_font() -> None:
 def test_recomps_are_grouped_by_their_original_system(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    n64 = tmp_path / "roms/nintendo_n64"
-    n64.mkdir(parents=True)
+    touch(tmp_path, "nintendo_n64/Banjo.z64", "nintendo_wii/Zelda.iso")
+    n64, wii, m2 = (
+        tmp_path / "roms" / name for name in ("nintendo_n64", "nintendo_wii", "sega_model2")
+    )
     (n64 / "Banjo.z64").write_bytes(cartridge("NBKE", 0))
-    wii = tmp_path / "roms/nintendo_wii"
-    wii.mkdir(parents=True)
     (wii / "Zelda.iso").write_bytes(b"RZDE01\x00\x00" + bytes(56))
-    m2 = tmp_path / "roms/sega_model2"
-    m2.mkdir(parents=True)
     found = {
         "banjo-kazooie": Found(n64 / "Banjo.z64"),
         "twilight-princess": Found(wii / "Zelda.iso"),
@@ -388,11 +328,10 @@ def test_recomps_are_grouped_by_their_original_system(
         "model2-vf2": Found(m2 / "vf2.zip"),
     }
     monkeypatch.setattr(recomps, "originals", lambda _: found)
-    library = Library(tmp_path)
     LISTS.change(lambda _: Lists(recents=("recomps/model2-daytona",)))
-    browser = Browser(library, visible=10)
+    player = BrowserPlayer(tmp_path)
 
-    assert [(row.label, row.count) for row in browser.page.rows] == [
+    assert [(row.label, row.count) for row in player.page.rows] == [
         ("Favorites", None),
         ("Recents", None),
         ("Nintendo 64", 1),
@@ -401,111 +340,116 @@ def test_recomps_are_grouped_by_their_original_system(
         ("Exit", None),
     ]
     # Existing keys stay flat so Favorites and Recents keep working.
-    daytona = library.find("recomps/model2-daytona")
+    daytona = player.library.find("recomps/model2-daytona")
     assert daytona is not None
-    assert daytona.key == "recomps/model2-daytona"
-    assert daytona.name == "model2-daytona"
+    assert (daytona.key, daytona.name) == ("recomps/model2-daytona", "model2-daytona")
 
     # Recents names both Recomps and the original system on the status line.
-    press(browser, Action.DOWN, Action.CONFIRM)
-    assert tv.status_for(browser) == "Recomps - Sega Model 2"
-    press(browser, Action.BACK)
+    player.go("Recents")
+    assert player.browser.words()[0] == "Recomps - Sega Model 2"
+    player.press(Action.BACK)
 
     # Opening Recomps groups them by original system, with counts.
-    press(browser, Action.DOWN, Action.DOWN, Action.CONFIRM)
-    assert browser.page.title == "Recomps"
-    assert [(row.label, row.folder, row.count) for row in browser.page.rows] == [
+    player.go("Recomps")
+    assert player.title == "Recomps"
+    assert [(row.label, row.folder, row.count) for row in player.page.rows] == [
         ("Nintendo 64", True, 1),
         ("Sega Model 2", True, 2),
         ("Wii", True, 1),
     ]
-    press(browser, Action.DOWN, Action.CONFIRM)
-    assert browser.page.title == "Sega Model 2"
-    assert [row.label for row in browser.page.rows] == ["Daytona USA", "Virtua Fighter 2"]
-    chosen = press(browser, Action.CONFIRM)
-    assert chosen == daytona
+    player.go("Sega Model 2")
+    assert (player.title, player.labels) == ("Sega Model 2", ["Daytona USA", "Virtua Fighter 2"])
+    player.press(Action.CONFIRM)
+    assert player.app.did == ["Daytona USA"]
 
 
-def test_browser_refreshes_added_and_removed_games_in_place(tmp_path: Path) -> None:
+def test_browser_follows_added_and_removed_games_in_place(tmp_path: Path) -> None:
     ports = tmp_path / "roms/ports"
     ports.mkdir(parents=True)
-    library = Library(tmp_path)
-    browser = Browser(library, visible=10)
-    assert "Ports" not in [row.label for row in browser.page.rows]
+    player = BrowserPlayer(tmp_path)
+    library: Library = player.library
+    assert "Ports" not in player.labels
 
     # Cursor starts on Favorites; adding a port adds Ports and keeps cursor on Favorites.
-    first = ports / "Alpha.sh"
+    first, second = ports / "Alpha.sh", ports / "Beta.sh"
     first.write_text("#!/bin/bash\n")
-    stamp1 = library.stamp()
+    stamp = library.stamp()
     library.reload()
-    browser.refresh()
-    assert label(browser) == "Favorites"
-    assert ("Ports", 1) in [(row.label, row.count) for row in browser.page.rows]
+    assert player.row.label == "Favorites"
+    assert ("Ports", 1) in [(row.label, row.count) for row in player.page.rows]
 
-    # Open Ports, add another port, refresh keeps cursor on Alpha and adds Beta.
-    while label(browser) != "Ports":
-        press(browser, Action.DOWN)
-    press(browser, Action.CONFIRM)
-    assert [row.label for row in browser.page.rows] == ["Alpha"]
-    second = ports / "Beta.sh"
+    # Open Ports and add another port: the cursor stays on Alpha, and Beta is there.
+    player.go("Ports")
+    assert player.labels == ["Alpha"]
     second.write_text("#!/bin/bash\n")
     library.reload()
-    browser.refresh()
-    assert [row.label for row in browser.page.rows] == ["Alpha", "Beta"]
-    assert label(browser) == "Alpha"
+    assert player.labels == ["Alpha", "Beta"]
+    assert player.row.label == "Alpha"
 
-    # Removing all ports pops the empty Ports page back to Home.
+    # Without ports, the empty list makes way for the first one.
     first.unlink()
     second.unlink()
-    bump = max(stamp1.values()) + 1_000_000_000
+    bump = max(stamp.values()) + 1_000_000_000
     os.utime(ports, ns=(bump, bump))
-    assert library.stamp() != stamp1
+    assert library.stamp() != stamp
     library.reload()
-    browser.refresh()
-    assert browser.page.title == "tubeplay"
-    assert "Ports" not in [row.label for row in browser.page.rows]
+    assert player.title == "tubeplay"
+    assert "Ports" not in player.labels
 
 
+def test_a_long_list_is_made_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The TV browser looks at it ten times a second. It can have thousands of games."""
+    player = BrowserPlayer(touch(tmp_path, "nintendo_snes/A.sfc", "nintendo_snes/B.sfc"))
+    made: list[object] = []
+    make = player.browser._of_games
+
+    def counted(place: object) -> Page:
+        made.append(place)
+        return make(place)
+
+    monkeypatch.setattr(player.browser, "_of_games", counted)
+    player.go("Super Nintendo")
+    player.press(Action.DOWN, Action.UP)
+    assert len(made) == 1
+    # What it was made of has changed: a favorite, a setting, the games.
+    player.press(Action.FAVORITE)
+    assert player.row.heart
+    settings.change(volume=50)
+    assert player.labels == ["A", "B"]
+    touch(tmp_path, "nintendo_snes/C.sfc")
+    player.library.reload()
+    assert player.labels == ["A", "B", "C"]
+    assert len(made) == 4
+
+
+@pytest.mark.usefixtures("short")
 def test_favorites_group_by_system_and_keep_the_cursor_on_the_same_game(tmp_path: Path) -> None:
-    for folder, names in (
-        ("nintendo_nes", ("Contra.nes", "Zelda.nes")),
-        ("nintendo_snes", ("ActRaiser.sfc", "Super Metroid.sfc")),
-        ("sega_smd", ("Aladdin.md", "Streets of Rage 2.md")),
-    ):
-        (tmp_path / "roms" / folder).mkdir(parents=True)
-        for name in names:
-            (tmp_path / "roms" / folder / name).touch()
-    keys = [
+    keys = (
         "sega_smd/Streets of Rage 2.md",
         "nintendo_nes/Zelda.nes",
         "nintendo_snes/ActRaiser.sfc",
         "sega_smd/Aladdin.md",
         "nintendo_nes/Contra.nes",
         "nintendo_snes/Super Metroid.sfc",
-    ]
-    LISTS.change(lambda _: Lists(tuple(keys)))
-    library = Library(tmp_path)
-    browser = Browser(library, visible=5)
+    )
+    LISTS.change(lambda _: Lists(keys))
+    player = BrowserPlayer(touch(tmp_path, *keys))
+
+    def place() -> str:
+        """Return the cursor's place as the title bar has it: it counts games only."""
+        rows, cursor = player.page.rows, player.level.cursor
+        return f"{sum(not row.header for row in rows[: cursor + 1])}/6"
 
     # Ungrouped by default, sorted alphabetically across systems.
-    press(browser, Action.CONFIRM)
-    assert not browser.lists.group_favorites
-    assert [row.label for row in browser.page.rows] == [
-        "ActRaiser",
-        "Aladdin",
-        "Contra",
-        "Streets of Rage 2",
-        "Super Metroid",
-        "Zelda",
-    ]
-    # Hover Aladdin, toggle grouping on: cursor stays on Aladdin, choice is saved.
-    press(browser, Action.DOWN)
-    assert label(browser) == "Aladdin"
-    press(browser, Action.FAVORITE)
-    assert browser.lists.group_favorites
-    assert browser.notice == "Grouped by system"
-    assert label(browser) == "Aladdin"
-    assert [(row.label, row.header, row.count) for row in browser.page.rows] == [
+    player.go("Favorites")
+    names = ["ActRaiser", "Aladdin", "Contra", "Streets of Rage 2", "Super Metroid", "Zelda"]
+    assert player.labels == names
+    # Toggle grouping on: the cursor stays on the game, and the choice is saved.
+    player.press(Action.DOWN, Action.FAVORITE)
+    assert LISTS.now().group_favorites
+    assert player.pages.notice == "Grouped by system"
+    assert player.row.label == "Aladdin"
+    assert [(row.label, row.header, row.count) for row in player.page.rows] == [
         ("Nintendo", True, 2),
         ("Contra", False, None),
         ("Zelda", False, None),
@@ -516,88 +460,60 @@ def test_favorites_group_by_system_and_keep_the_cursor_on_the_same_game(tmp_path
         ("Aladdin", False, None),
         ("Streets of Rage 2", False, None),
     ]
-    # Position counts games only, not system headers.
-    assert browser.page.position == (5, 6)
+    assert place() == "5/6"
     # The system header right above Aladdin is visible too.
-    assert browser.page.top <= browser.page.cursor - 1
+    assert player.level.top <= player.level.cursor - 1
 
-    # Stopping and starting again reloads the saved grouping choice.
-    restarted = Browser(library, visible=5)
-    press(restarted, Action.CONFIRM)
-    assert label(restarted) == "Contra"
-    assert (restarted.page.cursor, restarted.page.top) == (1, 0)
-    assert restarted.page.position == (1, 6)
+    # A new session has the grouping as well.
+    player = BrowserPlayer(tmp_path)
+    player.go("Favorites")
+    assert (player.row.label, player.level.cursor, player.level.top) == ("Contra", 1, 0)
+    assert place() == "1/6"
+
+    def moves(*steps: tuple[Action, str]) -> None:
+        for action, label in steps:
+            player.press(action)
+            assert player.row.label == label, action
+            assert not player.row.header
 
     # Up and Down skip headers and wrap cleanly; scrolling back up reveals the top header.
-    press(restarted, Action.DOWN, Action.DOWN)
-    assert label(restarted) == "ActRaiser"
-    press(restarted, Action.UP)
-    assert label(restarted) == "Zelda"
-    press(restarted, Action.UP)
-    assert label(restarted) == "Contra"
-    assert restarted.page.top == 0
-    press(restarted, Action.UP)
-    assert label(restarted) == "Streets of Rage 2"
-    press(restarted, Action.DOWN)
-    assert label(restarted) == "Contra"
-    assert restarted.page.top == 0
-
+    moves((Action.DOWN, "Zelda"), (Action.DOWN, "ActRaiser"), (Action.UP, "Zelda"))
+    moves((Action.UP, "Contra"))
+    assert player.level.top == 0
+    moves((Action.UP, "Streets of Rage 2"), (Action.DOWN, "Contra"))
+    assert player.level.top == 0
     # L and R jump between system groups.
-    press(restarted, Action.LETTER_DOWN)
-    assert label(restarted) == "ActRaiser"
-    press(restarted, Action.DOWN, Action.LETTER_DOWN)
-    assert label(restarted) == "Aladdin"
-    press(restarted, Action.LETTER_DOWN)
-    assert label(restarted) == "Streets of Rage 2"
-    press(restarted, Action.LETTER_UP)
-    assert label(restarted) == "ActRaiser"
-    press(restarted, Action.LETTER_UP)
-    assert label(restarted) == "Contra"
-
+    moves((Action.LETTER_DOWN, "ActRaiser"), (Action.DOWN, "Super Metroid"))
+    moves((Action.LETTER_DOWN, "Aladdin"), (Action.LETTER_DOWN, "Streets of Rage 2"))
+    moves((Action.LETTER_UP, "ActRaiser"), (Action.LETTER_UP, "Contra"))
     # Page Up and Page Down never land on a header.
-    press(restarted, Action.PAGE_DOWN)
-    assert label(restarted) == "Aladdin"
-    press(restarted, Action.PAGE_UP)
-    assert label(restarted) == "Zelda"
-    press(restarted, Action.PAGE_UP)
-    assert label(restarted) == "Contra"
-    assert restarted.page.top == 0
-
+    moves((Action.PAGE_DOWN, "Aladdin"), (Action.PAGE_UP, "Zelda"), (Action.PAGE_UP, "Contra"))
+    assert player.level.top == 0
     # Removing the last game in a group moves onto the next game, never onto a header.
-    press(restarted, Action.DOWN)
-    assert label(restarted) == "Zelda"
-    press(restarted, Action.REMOVE, Action.REMOVE)
-    assert label(restarted) == "ActRaiser"
-    assert restarted.selected is not None and not restarted.selected.header
-
+    moves((Action.DOWN, "Zelda"), (Action.REMOVE, "Zelda"), (Action.REMOVE, "ActRaiser"))
     # Toggling grouping off while hovering a game keeps hovering that same game.
-    press(restarted, Action.DOWN)
-    assert label(restarted) == "Super Metroid"
-    press(restarted, Action.FAVORITE)
-    assert not restarted.lists.group_favorites
-    assert restarted.notice == "Sorted by name"
-    assert label(restarted) == "Super Metroid"
-    assert not any(row.header for row in restarted.page.rows)
+    moves((Action.DOWN, "Super Metroid"), (Action.FAVORITE, "Super Metroid"))
+    assert not LISTS.now().group_favorites
+    assert player.pages.notice == "Sorted by name"
+    assert not any(row.header for row in player.page.rows)
 
 
+@pytest.mark.usefixtures("short")
 def test_only_some_systems_have_a_second_emulator(tmp_path: Path) -> None:
-    for name in ("nintendo_n64/Homebrew/petrel.z64", "nintendo_snes/Alpha.sfc"):
-        path = tmp_path / "roms" / name
-        path.parent.mkdir(parents=True)
-        path.touch()
-    chosen: dict[str, str] = {}
-    browser = Browser(Library(tmp_path), visible=5, emulators=lambda: chosen)
-    assert press(browser, Action.EMULATOR) is None  # Not on the first screen.
-    rows = [row.label for row in browser.page.rows]
-    down = [Action.DOWN] * rows.index("Nintendo 64")
-    n64 = BY_FOLDER["nintendo_n64"]
-    assert press(browser, *down, Action.CONFIRM, Action.EMULATOR) == SwitchEmulator(n64)
-    assert browser.emulator() == "Mupen64Plus"
-    chosen["nintendo_n64"] = "gopher64"
-    assert browser.emulator() == "gopher64"
+    touch(tmp_path, "nintendo_n64/Homebrew/petrel.z64", "nintendo_snes/Alpha.sfc")
+    player = BrowserPlayer(tmp_path)
+    player.press(Action.EMULATOR)  # Not on the first screen.
+    assert settings.load().emulators == {}
+    player.go("Nintendo 64")
+    assert player.page.right == "Mupen64Plus"
+    player.press(Action.EMULATOR)
+    assert player.page.right == "gopher64"
+    assert player.pages.notice == "Emulator: gopher64"
+    assert settings.load().emulators == {"nintendo_n64": "gopher64"}
     # Also in a folder, for all of the system.
-    assert press(browser, Action.CONFIRM, Action.EMULATOR) == SwitchEmulator(n64)
-    snes = [Action.DOWN] * ((rows.index("Super Nintendo") - len(down)) % len(rows))
-    press(browser, Action.BACK, Action.BACK, *snes, Action.CONFIRM)
-    assert browser.page.title == "Super Nintendo"
-    assert (browser.emulator(), press(browser, Action.EMULATOR)) == (None, None)
+    player.press(Action.CONFIRM, Action.EMULATOR)
+    assert (player.title, player.page.right) == ("Homebrew", "Mupen64Plus")
+    player.press(Action.BACK, Action.BACK)
+    player.go("Super Nintendo")
+    player.press(Action.EMULATOR)
+    assert (player.title, player.page.right, player.pages.notice) == ("Super Nintendo", "", "")

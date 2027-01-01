@@ -1,4 +1,4 @@
-"""The TV browser's input loop, with SDL and the controllers replaced."""
+"""The TV browser's window: what the player presses, and what is drawn."""
 
 import ctypes
 import itertools
@@ -11,18 +11,23 @@ from typing import Any
 
 import pytest
 
+from tests.player import GAME, LONG, BrowserPlayer, Loop, Player, words
+from tests.test_browser import EXIT, REMOVE, touch
 from tests.test_controllers import XPAD, XPAD_SDL
 from tubeplay.base import paths, sdl, settings
-from tubeplay.games.library import Game, Library
+from tubeplay.crt.picture import Area
 from tubeplay.games.records import LISTS, Lists
-from tubeplay.games.systems import BY_FOLDER
 from tubeplay.input.controllers import from_sdl
 from tubeplay.input.evdev import EV_ABS, EV_KEY, Event
 from tubeplay.input.pads import Pad
 from tubeplay.play.session import Session
-from tubeplay.screens import icons, tv
-from tubeplay.screens.browser import REMOVE_AGAIN, Action, Browser, Change, Row, Setting
+from tubeplay.screens import draw, icons, tv, window
+from tubeplay.screens.draw import LIST_TOP, NARROW, SLIDE_STEP, SLIDE_WAIT, TEXT_WIDTH, Scene
+from tubeplay.screens.pages import Page, Pages, Row
+from tubeplay.screens.palettes import PALETTES
+from tubeplay.screens.window import Action, Inputs, Window, repeat_pause
 
+LOOK = next(iter(PALETTES.values()))
 PAD = Pad(1, XPAD, from_sdl(XPAD_SDL, XPAD), custom=False)
 
 
@@ -61,24 +66,31 @@ class FakeClient:
 
 
 @pytest.fixture
-def inputs(monkeypatch: pytest.MonkeyPatch) -> Iterator[tv.Inputs]:
-    monkeypatch.setattr(tv, "PadClient", FakeClient)
-    made = tv.Inputs(FakeSdl())
+def inputs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Inputs]:
+    monkeypatch.setattr(window, "PadClient", FakeClient)
+    made = Inputs(FakeSdl())
     yield made
     os.close(made.client.fd)
     os.close(made.client.writer)  # type: ignore[attr-defined]
 
 
-def test_the_buttons_that_close_the_in_game_menu_are_waited_for(inputs: tv.Inputs) -> None:
+def test_the_buttons_that_close_the_in_game_menu_are_waited_for(
+    inputs: Inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client: Any = inputs.client
     south, hat_y = 0x130, 17
-    assert not inputs.holding()
+
+    def waits() -> float:
+        start = time.monotonic()
+        inputs.let_go()
+        return time.monotonic() - start
+
+    monkeypatch.setattr(window, "LET_GO_SECONDS", 5.0)
     client.events = [(PAD, Event(EV_ABS, hat_y, 1))]  # Down closes nothing.
     inputs.wait(0.01)
-    assert not inputs.holding()
+    assert waits() < 0.01
     client.events = [(PAD, Event(EV_KEY, south, 1))]  # Back, which is the game's B.
     inputs.wait(0.01)
-    assert inputs.holding()
 
     # The wait ends with the button, long before its time is over.
     reads: list[int] = []
@@ -88,48 +100,44 @@ def test_the_buttons_that_close_the_in_game_menu_are_waited_for(inputs: tv.Input
         return False, [(PAD, Event(EV_KEY, south, 0))] if len(reads) == 3 else []
 
     client.read = read
-    start = time.monotonic()
-    inputs.let_go(5.0)
+    assert waits() < 1
     assert 3 <= len(reads) < 10  # One wait may look twice.
-    assert time.monotonic() - start < 1
-    assert not inputs.holding()
 
     # A button that stays down ends the wait when the time is over.
     del client.read
     client.events = [(PAD, Event(EV_KEY, south, 1))]
     inputs.wait(0.01)
-    start = time.monotonic()
-    inputs.let_go(0.05)
-    assert 0.05 <= time.monotonic() - start < 1
-    assert inputs.holding()
+    monkeypatch.setattr(window, "LET_GO_SECONDS", 0.05)
+    assert 0.05 <= waits() < 1
 
     # The controller goes away with the button down. Nobody holds it then, and
     # the next wait still tells that a controller in use is gone.
+    monkeypatch.setattr(window, "LET_GO_SECONDS", 5.0)
     client.leave(PAD)
-    inputs.let_go(5.0)
-    assert not inputs.holding()
+    assert waits() < 1
     assert inputs.wait(0.01) == ([], False)
     assert inputs.lost_pad
     inputs.wait(0.01)
     assert not inputs.lost_pad
 
 
-def test_a_lost_desktop_ends_the_wait(inputs: tv.Inputs) -> None:
+def test_a_lost_desktop_ends_the_wait(inputs: Inputs) -> None:
     inputs.sdl.forever = sdl.QUIT
     assert inputs.wait(5) == ([], True)
 
 
-def test_waiting_sleeps_even_after_the_window_changed(inputs: tv.Inputs) -> None:
+def test_waiting_sleeps_even_after_the_window_changed(inputs: Inputs) -> None:
     inputs.sdl.kinds = [sdl.WINDOW_EVENTS[0]]
-    inputs.wait(0.1)
-    assert inputs.window_changed
+    start = time.monotonic()
+    inputs.wait(5)
+    assert time.monotonic() - start < 1  # It is drawn again at once.
     start = time.monotonic()
     inputs.wait(0.1)
     assert time.monotonic() - start >= 0.09
-    assert not inputs.window_changed
+    assert inputs.window_changed  # Until somebody has drawn it.
 
 
-def test_holding_a_direction_repeats_until_it_is_let_go(inputs: tv.Inputs) -> None:
+def test_holding_a_direction_repeats_until_it_is_let_go(inputs: Inputs) -> None:
     client: Any = inputs.client
     client.events = [(PAD, Event(EV_ABS, 17, 1))]
     assert inputs.wait(0.1) == ([Action.DOWN], False)
@@ -139,19 +147,19 @@ def test_holding_a_direction_repeats_until_it_is_let_go(inputs: tv.Inputs) -> No
     assert inputs.wait(0.2) == ([], False)
 
 
-def test_a_held_direction_moves_faster_the_longer_it_is_held(inputs: tv.Inputs) -> None:
-    pauses = [tv.repeat_pause(Action.DOWN, seconds / 10) for seconds in range(40)]
-    assert pauses[0] == pytest.approx(1 / tv.SLOWEST)
-    assert pauses[30] == pauses[39] == pytest.approx(1 / tv.FASTEST)
+def test_a_held_direction_moves_faster_the_longer_it_is_held(inputs: Inputs) -> None:
+    pauses = [repeat_pause(Action.DOWN, seconds / 10) for seconds in range(40)]
+    assert pauses[0] == pytest.approx(1 / window.SLOWEST)
+    assert pauses[30] == pauses[39] == pytest.approx(1 / window.FASTEST)
     assert all(later < earlier for earlier, later in itertools.pairwise(pauses[:31]))
-    assert tv.repeat_pause(Action.UP, 1.0) == pauses[10]
+    assert repeat_pause(Action.UP, 1.0) == pauses[10]
     # A page or a letter is a long way already.
     for action in (Action.PAGE_DOWN, Action.LETTER_UP):
-        assert tv.repeat_pause(action, 0) == tv.repeat_pause(action, 9) == tv.REPEAT_EVERY
+        assert repeat_pause(action, 0) == repeat_pause(action, 9) == window.REPEAT_EVERY
     # On a setting, Left and Right change its value: a step of the volume is 5%.
-    assert tv.repeat_pause(Action.PAGE_DOWN, 9, on_setting=True) == tv.VALUE_REPEAT
-    assert tv.repeat_pause(Action.PAGE_UP, 0, on_setting=True) == tv.VALUE_REPEAT
-    assert tv.repeat_pause(Action.DOWN, 0, on_setting=True) == pauses[0]
+    assert repeat_pause(Action.PAGE_DOWN, 9, on_setting=True) == window.VALUE_REPEAT
+    assert repeat_pause(Action.PAGE_UP, 0, on_setting=True) == window.VALUE_REPEAT
+    assert repeat_pause(Action.DOWN, 0, on_setting=True) == pauses[0]
 
     client: Any = inputs.client
     began = time.monotonic()
@@ -165,44 +173,30 @@ def test_a_held_direction_moves_faster_the_longer_it_is_held(inputs: tv.Inputs) 
     assert 5 <= len(moves) <= 9
 
 
-LONG = "The Game With A Name That Does Not Fit (Europe)"
+def picture(player: BrowserPlayer, stood: float = 0.0) -> Scene:
+    return draw.browser(player.pages, LOOK, stood, player.browser.words())
 
 
-class Pictures:
-    """Stands in for the screen: keeps the title and the rows of each picture."""
-
-    def __init__(self) -> None:
-        self.pictures: list[list[str]] = []
-
-    def begin(self, _session: object, _colour: object = None) -> None:
-        self.pictures.append([])
-
-    def box(self, *_place: object) -> None:
-        pass
-
-    def text(self, _x: float, y: float, text: str, *_look: object) -> None:
-        if y < tv.STATUS_Y:
-            self.pictures[-1].append(text)
-
-    def end(self) -> None:
-        pass
+def rows(scene: Scene) -> list[str]:
+    """Return the texts in the rows of a list, a line for each row."""
+    lines: dict[float, str] = {}
+    for _, y, text in words(scene):
+        if LIST_TOP <= y < draw.STATUS_Y:
+            lines[y] = lines.get(y, "") + text
+    return list(lines.values())
 
 
-def names(picture: list[str]) -> list[str]:
-    """Return the names in a picture of a list: not its title, or its place."""
-    return [text for text in picture[1:] if "/" not in text]
-
-
-def last_lines(browser: Browser) -> list[str]:
+def last_lines(player: BrowserPlayer) -> list[str]:
     """Return the two lines under the list, which have to fit."""
-    lines = [browser.notice or tv.status_for(browser), tv.tips_for(browser)]
-    assert all(icons.width(line, tv.NARROW) <= tv.TEXT_WIDTH for line in lines), lines
+    about, tips = player.browser.words()
+    lines = [player.pages.notice or about, tips]
+    assert all(icons.width(line, NARROW) <= TEXT_WIDTH for line in lines), lines
     return lines
 
 
 def test_a_name_too_long_for_its_row_slides_through_it(tmp_path: Path) -> None:
     # 40 characters in a row of 35: five of them slide out, and then it starts over.
-    assert [tv.slide(40, 35, at) for at in (0, 1.1, 1.3, 1.5, 2.1, 2.3, 3.3)] == [
+    assert [draw.slide(40, 35, at) for at in (0, 1.1, 1.3, 1.5, 2.1, 2.3, 3.3)] == [
         0,
         0,
         0,
@@ -211,39 +205,43 @@ def test_a_name_too_long_for_its_row_slides_through_it(tmp_path: Path) -> None:
         5,
         5,
     ]
-    assert tv.slide(40, 35, 3.5) == 0
-    assert tv.slide(35, 35, 99) == 0
-    assert tv.cut("abcdefghij", 6) == "abcd.."
-    assert tv.cut("abcdefghij", 6, 2) == "cdef.."
-    assert tv.cut("abcdefghij", 6, 4) == "efghij"
-    assert tv.cut("abcdef", 6, 4) == "abcdef"
+    assert draw.slide(40, 35, 3.5) == 0
+    assert draw.slide(35, 35, 99) == 0
+    assert draw.cut("abcdefghij", 6) == "abcd.."
+    assert draw.cut("abcdefghij", 6, 2) == "cdef.."
+    assert draw.cut("abcdefghij", 6, 4) == "efghij"
+    assert draw.cut("abcdef", 6, 4) == "abcdef"
 
-    (tmp_path / "roms/nintendo_snes").mkdir(parents=True)
-    for name in (LONG, "A Short One"):
-        (tmp_path / f"roms/nintendo_snes/{name}.sfc").touch()
-    browser = Browser(Library(tmp_path))
-    for action in (Action.DOWN, Action.DOWN, Action.CONFIRM, Action.DOWN):
-        browser.act(action)
-    assert browser.selected is not None
-    assert browser.selected.label == LONG
-    assert len(LONG) == tv.TEXT_COLUMNS + 12
-    screen: Any = Pictures()
-    session: Any = None
-    tv.draw_browser(screen, session, browser)
-    tv.draw_browser(screen, session, browser, tv.SLIDE_WAIT + 2.5 * tv.SLIDE_STEP)
-    tv.draw_browser(screen, session, browser, tv.SLIDE_WAIT + 12.5 * tv.SLIDE_STEP)
-    browser.act(Action.UP)  # A name without the cursor stands still.
-    tv.draw_browser(screen, session, browser, tv.SLIDE_WAIT + 2.5 * tv.SLIDE_STEP)
-    assert [names(picture) for picture in screen.pictures] == [
-        ["A Short One", LONG[:33] + ".."],
-        ["A Short One", LONG[2:35] + ".."],
-        # The region has narrow letters, so the end shows after ten characters.
-        ["A Short One", LONG[10:38], " (Europe)"],
-        ["A Short One", LONG[:33] + ".."],
-    ]
-    # The list has its system as the title. The line below it does not say it again.
-    assert all(picture[0] == "Super Nintendo" for picture in screen.pictures)
-    assert last_lines(browser)[0] == ""
+    player = BrowserPlayer(
+        touch(tmp_path, f"nintendo_snes/{LONG}.sfc", "nintendo_snes/A Short One.sfc")
+    )
+    player.go("Super Nintendo")
+    player.to(LONG)
+    assert len(LONG) == draw.COLUMNS + 12
+
+    def seen(steps: float) -> str:
+        scene = picture(player, SLIDE_WAIT + steps * SLIDE_STEP)
+        # The list has its system as the title. The line below it does not say it again.
+        assert words(scene)[0][2] == "Super Nintendo"
+        short, long = rows(scene)
+        assert short == "A Short One"
+        return long
+
+    assert seen(-5) == LONG[:33] + ".."
+    assert seen(2.5) == LONG[2:35] + ".."
+    # The region has narrow letters, so the end shows after ten characters.
+    assert seen(12.5) == LONG[10:]
+    player.press(Action.UP)  # A name without the cursor stands still.
+    assert seen(2.5) == LONG[:33] + ".."
+    assert last_lines(player)[0] == ""
+
+
+def row_of(row: Row, stood: float) -> list[tuple[float, float, str, int]]:
+    """Return the texts of a list's only row: their place, and how wide a letter is."""
+    pages = Pages(lambda _: Page("Title", [row], room=16), "home")
+    scene = draw.browser(pages, LOOK, stood, ("", ""))
+    texts = [part for part in scene.parts if part[0] == "text" and part[2] == LIST_TOP]
+    return [(x, y, text, letter) for _, x, y, text, _, letter in texts]
 
 
 @pytest.mark.parametrize(
@@ -258,15 +256,12 @@ def test_a_name_too_long_for_its_row_slides_through_it(tmp_path: Path) -> None:
     ],
 )
 def test_the_tags_of_a_name_are_what_stands_in_brackets_at_its_end(
-    tmp_path: Path, label: str, name: str, tags: str
+    label: str, name: str, tags: str
 ) -> None:
-    browser = Browser(Library(tmp_path))
-    game = Game(BY_FOLDER["nintendo_snes"], Path(f"{label}.sfc"), label)
-    line = tv.line_of(browser, Row(label, game), chosen=False)
-    assert (line.name, line.tags) == (name, tags)
+    shown = [(text, letter) for *_, text, letter in row_of(Row(label, game=GAME), 0)]
+    assert shown == [(name, 8), *([(tags, NARROW)] if tags else [])]
     # Only a game has them: "Arcade (MAME)" is a system.
-    line = tv.line_of(browser, Row(label, object()), chosen=False)
-    assert (line.name, line.tags) == (label, "")
+    assert [text for *_, text, _ in row_of(Row(label), 0)] == [label]
 
 
 @pytest.mark.parametrize("favorite", [False, True])
@@ -275,120 +270,111 @@ def test_the_tags_of_a_name_are_what_stands_in_brackets_at_its_end(
 def test_a_row_never_shows_more_than_it_has_room_for(
     length: int, tags: str, favorite: bool
 ) -> None:
-    line = tv.Line("N" * length, tags, favorite=favorite)
-    whole = length + len(tags)
-    for slid in range(line.hidden + 1):
-        name, rest = line.shown(slid)
-        assert 8 * len(name) + tv.NARROW * len(rest) <= line.room
-        shown = (name + rest).removesuffix("..")
-        assert (line.name + line.tags)[slid:].startswith(shown)
-        assert (len(shown) == whole - slid) is (slid == line.hidden)
-    assert line.slid(tv.SLIDE_WAIT + (line.hidden + 0.5) * tv.SLIDE_STEP) == line.hidden
+    whole, seen = "N" * length + tags, [""]
+    end = draw.WIDTH - draw.MARGIN - (icons.HEART_WIDTH + 5) * favorite
+
+    def shown(steps: float) -> str:
+        texts = row_of(Row(whole, game=GAME, heart=favorite), SLIDE_WAIT + steps * SLIDE_STEP)
+        assert all(x + letter * len(text) <= end for x, _, text, letter in texts)
+        return "".join(text for *_, text, _ in texts)
+
+    # It loses a character at a time, until its end shows. There it stands for a while.
+    while seen[-1] in ("", *[text for text in seen if text.endswith("..")]):
+        seen.append(shown(len(seen) - 0.5))
+        assert whole[len(seen) - 2 :].startswith(seen[-1].removesuffix(".."))
+    assert whole.endswith(seen[-1])
+    assert shown(len(seen)) == seen[-1]
 
 
 def test_the_last_line_names_the_buttons_that_are_not_found_by_trying(tmp_path: Path) -> None:
-    (tmp_path / "roms/nintendo_snes/Hacks").mkdir(parents=True)
-    (tmp_path / "roms/sega_smd").mkdir(parents=True)
-    for name in ("Alpha", "Beta", "Hacks/Gamma"):
-        (tmp_path / f"roms/nintendo_snes/{name}.sfc").touch()
-    for number in range(20):
-        (tmp_path / f"roms/sega_smd/Game {number:02}.md").touch()
+    touch(tmp_path, *(f"nintendo_snes/{name}.sfc" for name in ("Alpha", "Beta", "Hacks/Gamma")))
+    touch(tmp_path, *(f"sega_smd/Game {number:02}.md" for number in range(20)))
     LISTS.change(lambda _: Lists(("nintendo_snes/Alpha.sfc",), ("nintendo_snes/Beta.sfc",)))
-    browser = Browser(Library(tmp_path), visible=tv.VISIBLE_ROWS)
-    screen: Any = Pictures()
-    session: Any = None
-
-    def tips(*actions: Action) -> str:
-        for action in actions:
-            browser.act(action)
-        tv.draw_browser(screen, session, browser)
-        return last_lines(browser)[1]
-
-    def status() -> str:
-        return last_lines(browser)[0]
-
+    player = BrowserPlayer(tmp_path)
     remove = f"{icons.SELECT} Remove   {icons.FAVORITE}"
 
-    assert (tips(), status()) == ("", "")  # Confirm and Back are found by trying.
-    assert tips(Action.CONFIRM) == f"{remove} By system"  # In Favorites.
-    assert status() == "Super Nintendo"  # Favorites and Recents mix the systems.
+    def seen(*actions: Action) -> list[str]:
+        player.press(*actions)
+        return last_lines(player)
+
+    assert seen() == ["", ""]  # Confirm and Back are found by trying.
+    # In Favorites. They and Recents mix the systems, so the line above names it.
+    assert seen(Action.CONFIRM) == ["Super Nintendo", f"{remove} By system"]
     # The first press asks, in the line above. The tip stays.
-    assert tips(Action.REMOVE) == f"{remove} By system"
-    assert status() == REMOVE_AGAIN.format("Favorites")
+    assert seen(Action.REMOVE) == [REMOVE, f"{remove} By system"]
     # Top toggles grouping by system; the tip switches and the counter still counts games.
-    assert tips(Action.FAVORITE) == f"{remove} By name"
-    assert status() == "Grouped by system"
-    assert "1/1" in screen.pictures[-1]
-    assert "Super Nintendo" in screen.pictures[-1]
-    assert tips(Action.FAVORITE) == f"{remove} By system"
-    assert status() == "Sorted by name"
-    assert tips(Action.BACK, Action.DOWN, Action.CONFIRM) == f"{remove} Favorite"
-    assert status() == "Super Nintendo"
+    assert seen(Action.FAVORITE) == ["Grouped by system", f"{remove} By name"]
+    assert "1/1" in [text for *_, text in words(picture(player))]
+    assert rows(picture(player))[0] == "Super Nintendo1"
+    assert seen(Action.FAVORITE) == ["Sorted by name", f"{remove} By system"]
+    player.press(Action.BACK)
+    player.go("Recents")
+    assert seen() == ["Super Nintendo", f"{remove} Favorite"]
     # A folder in the list of a system, which fits on the screen.
-    assert (tips(Action.BACK, Action.DOWN, Action.CONFIRM), status()) == ("", "")
-    assert tips(Action.DOWN) == f"{icons.SELECT} Unfavorite"  # Alpha, a favorite.
-    assert (tips(Action.DOWN), status()) == (f"{icons.FAVORITE} Favorite", "")  # Beta is none.
+    player.press(Action.BACK)
+    player.go("Super Nintendo")
+    assert seen() == ["", ""]
+    assert seen(Action.DOWN) == ["", f"{icons.SELECT} Unfavorite"]  # Alpha, a favorite.
+    assert seen(Action.DOWN) == ["", f"{icons.FAVORITE} Favorite"]  # Beta is none.
     # A list that is longer than the screen: the buttons that go through it faster.
-    assert tips(Action.BACK, Action.DOWN, Action.CONFIRM) == f"{icons.FAVORITE} Favorite"
-    assert (browser.page.title, status()) == (
-        "Mega Drive / Genesis",
-        f"{icons.L} {icons.R} Next letter   {icons.SIDES} Page",
-    )
-    assert tips(Action.BACK, Action.DOWN) == ""  # Settings.
-    assert tips(Action.CONFIRM) == ""  # Signal Position.
-    browser.values = lambda: {Setting.VOLUME: "100%", Setting.SOUND: "On"}
-    assert tips(Action.DOWN, Action.CONFIRM) == ""  # The volume.
+    player.press(Action.BACK)
+    player.go("Mega Drive / Genesis")
+    faster = f"{icons.L} {icons.R} Next letter   {icons.SIDES} Page"
+    assert seen() == [faster, f"{icons.FAVORITE} Favorite"]
+    player.press(Action.BACK)
+    player.app.volume = "100%"
+    player.go("Settings")
+    assert seen() == ["", ""]  # Signal Position.
+    player.go("Audio")
+    assert seen() == ["", ""]  # The volume.
     # The value stands at the end of its row, between arrows under the cursor.
-    assert {"Volume", "< 100% >", "Sound", "On"} <= set(screen.pictures[-1])
-    browser.message = "The game did not start."
-    tv.draw_browser(screen, session, browser)
-    assert last_lines(browser)[1] == f"{icons.CONFIRM} {icons.BACK} Close"
+    assert rows(picture(player)) == ["Volume< 100% >", "SoundOn"]
+    player.pages.message = "The game did not start."
+    assert words(picture(player))[-2][2] == " Close"
+
+
+def test_a_question_has_the_buttons_picture_and_another_color(tmp_path: Path) -> None:
+    player = BrowserPlayer(tmp_path)
+    player.press(Action.UP, Action.CONFIRM)
+    assert last_lines(player)[0] == EXIT
+    (asked,) = (part for part in picture(player).parts if part[0] == "text" and "again" in part[3])
+    assert asked[4] == LOOK.accent
 
 
 def test_a_list_with_two_emulators_has_the_lines_of_every_other_list(tmp_path: Path) -> None:
     long = "A Folder With A Name Of 33 Letters"
-    (tmp_path / "roms/nintendo_n64" / long).mkdir(parents=True)
-    (tmp_path / "roms/nintendo_n64" / long / "Game.z64").touch()
-    for number in range(20):
-        (tmp_path / f"roms/nintendo_n64/Game {number:02}.z64").touch()
-    chosen: dict[str, str] = {}
+    touch(tmp_path, *(f"nintendo_n64/Game {number:02}.z64" for number in range(20)))
+    touch(tmp_path, f"nintendo_n64/{long}/Game.z64")
     LISTS.change(lambda _: Lists(("nintendo_n64/Game 00.z64",)))
-    browser = Browser(Library(tmp_path), visible=tv.VISIBLE_ROWS, emulators=lambda: chosen)
-    screen: Any = Pictures()
-    session: Any = None
+    player = BrowserPlayer(tmp_path)
 
-    def seen(*actions: Action) -> tuple[list[str], list[str]]:
-        """Return the title bar, and the two lines under the list."""
-        for action in actions:
-            browser.act(action)
-        tv.draw_browser(screen, session, browser)
-        return screen.pictures[-1][:2], last_lines(browser)
+    def title() -> list[str]:
+        return [text for _, y, text in words(picture(player)) if y == draw.TITLE_Y]
 
     faster = f"{icons.L} {icons.R} Next letter   {icons.SIDES} Page"
     switch, favorite = f"{icons.EMULATOR} Emulator", f"{icons.FAVORITE} Favorite"
-    assert seen(Action.DOWN, Action.DOWN, Action.CONFIRM) == (
-        ["Nintendo 64", "Mupen64Plus  1/21"],
-        [faster, switch],  # A folder cannot be a favorite.
-    )
-    chosen["nintendo_n64"] = "gopher64"
-    title, lines = seen(Action.DOWN)
-    assert title == ["Nintendo 64", "gopher64  2/21"]
-    assert lines == [faster, f"{icons.SELECT} Unfavorite   {switch}"]
-    assert seen(Action.DOWN)[1] == [faster, f"{favorite}   {switch}"]
+    player.go("Nintendo 64")
+    assert title() == ["Nintendo 64", "Mupen64Plus  1/21"]
+    assert last_lines(player) == [faster, switch]  # A folder cannot be a favorite.
+    player.press(Action.EMULATOR, Action.DOWN)
+    assert title() == ["Nintendo 64", "gopher64  2/21"]
+    assert last_lines(player) == [faster, f"{icons.SELECT} Unfavorite   {switch}"]
+    player.press(Action.DOWN)
+    assert last_lines(player) == [faster, f"{favorite}   {switch}"]
     # A long name leaves no room for the emulator. The button is still there.
-    title, lines = seen(Action.UP, Action.UP, Action.CONFIRM)
-    assert title[0] == long
-    assert not any("gopher64" in text for text in title)
-    assert lines == ["", f"{favorite}   {switch}"]
+    player.press(Action.UP, Action.UP, Action.CONFIRM)
+    assert title()[0] == long
+    assert not any("gopher64" in text for text in title())
+    assert last_lines(player) == ["", f"{favorite}   {switch}"]
 
 
-def test_positions_not_letters(inputs: tv.Inputs) -> None:
+def test_positions_not_letters(inputs: Inputs) -> None:
     client: Any = inputs.client
     client.events = [(PAD, Event(EV_KEY, 0x131, 1)), (PAD, Event(EV_KEY, 0x130, 1))]
     assert inputs.wait(0.1)[0] == [Action.CONFIRM, Action.BACK]
 
 
-def test_a_controller_in_use_that_goes_away_is_noticed(inputs: tv.Inputs) -> None:
+def test_a_controller_in_use_that_goes_away_is_noticed(inputs: Inputs) -> None:
     client: Any = inputs.client
     other = Pad(2, XPAD, from_sdl(XPAD_SDL, XPAD), custom=False)
     client.pads = [PAD, other]
@@ -404,7 +390,7 @@ def test_a_controller_in_use_that_goes_away_is_noticed(inputs: tv.Inputs) -> Non
     assert not inputs.lost_pad
 
 
-def test_a_controller_from_before_the_last_game_does_not_count(inputs: tv.Inputs) -> None:
+def test_a_controller_from_before_the_last_game_does_not_count(inputs: Inputs) -> None:
     client: Any = inputs.client
     client.events = [(PAD, Event(EV_KEY, 0x131, 1)), (PAD, Event(EV_KEY, 0x131, 0))]
     inputs.wait(0.01)
@@ -414,7 +400,7 @@ def test_a_controller_from_before_the_last_game_does_not_count(inputs: tv.Inputs
     assert not inputs.lost_pad
 
 
-def test_a_last_press_and_the_leaving_can_arrive_together(inputs: tv.Inputs) -> None:
+def test_a_last_press_and_the_leaving_can_arrive_together(inputs: Inputs) -> None:
     client: Any = inputs.client
     client.events = [(PAD, Event(EV_KEY, 0x131, 1))]
     client.leave(PAD)
@@ -439,26 +425,25 @@ class Canvas:
 
 def test_the_preview_draws_where_another_signal_would_put_the_picture() -> None:
     """On a 2560x240 mode: 8 dots for each of the 320 columns, a row per line."""
-    screen = tv.Screen.__new__(tv.Screen)
-    canvas = Canvas()
-    screen.sdl, screen.renderer = canvas, None
-    screen.origin, screen.scale, screen.span = (0.0, 0.0), (8.0, 1.0), (2560.0, 1.0)
-    screen.preview = None
-    screen.box(0, 0, 320, 240, (0, 0, 0))
-    screen.preview = (25, -3, 1.0)  # A fortieth to the right, three lines up.
-    screen.box(0, 0, 320, 240, (0, 0, 0))
-    screen.preview = (0, 0, 0.5)  # Half as wide, around the middle.
-    screen.box(0, 0, 320, 240, (0, 0, 0))
-    screen.box(160, 10, 80, 1, (0, 0, 0))
+    shown, canvas = Window.__new__(Window), Canvas()
+    shown.sdl, shown.renderer = canvas, None
+    shown.size = lambda: (2560, 240)  # type: ignore[method-assign]
+    scene = Scene()
+    scene.preview = (25, -3, 1.0)  # A fortieth to the right, three lines up.
+    scene.box(0, 0, 320, 240, (0, 0, 0))
+    scene.preview = (0, 0, 0.5)  # Half as wide, around the middle.
+    scene.box(0, 0, 320, 240, (0, 0, 0))
+    scene.box(160, 10, 80, 1, (0, 0, 0))
+    shown.show(scene, Area(0, 0, 2560, 240), 1.0)
     assert canvas.boxes == [
-        (0, 0, 2560, 240),
+        (0, 0, 2560, 240),  # The scene's own color, which stays in its place.
         (64, -3, 2560, 240),
         (640, 0, 1280, 240),
         (1280, 10, 320, 1),
     ]
 
 
-def test_left_and_right_repeat_slowly_on_a_setting(inputs: tv.Inputs) -> None:
+def test_left_and_right_repeat_slowly_on_a_setting(inputs: Inputs) -> None:
     client: Any = inputs.client
     inputs.on_setting = True
     client.events = [(PAD, Event(EV_ABS, 16, 1))]
@@ -468,7 +453,7 @@ def test_left_and_right_repeat_slowly_on_a_setting(inputs: tv.Inputs) -> None:
     assert inputs.wait(0.3) == ([], False)
     assert inputs.wait(1.0) == ([Action.PAGE_DOWN], False)
     assert inputs.wait(1.0) == ([Action.PAGE_DOWN], False)
-    assert time.monotonic() - began >= tv.REPEAT_DELAY + tv.VALUE_REPEAT
+    assert time.monotonic() - began >= window.REPEAT_DELAY + window.VALUE_REPEAT
     # The triggers and a press of the left stick have no meaning of their own.
     client.events = [
         (PAD, Event(EV_ABS, 16, 0)),
@@ -478,41 +463,42 @@ def test_left_and_right_repeat_slowly_on_a_setting(inputs: tv.Inputs) -> None:
     assert inputs.wait(0.3) == ([], False)
 
 
-def test_a_volume_chosen_on_the_tv_is_saved(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_volume_chosen_on_the_tv_is_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     told: list[int] = []
     heard: list[int] = []
     monkeypatch.setattr(tv, "report_settings", lambda: told.append(settings.load().volume))
-    app = tv.TvApp.__new__(tv.TvApp)
-    app.session = sound = Session.__new__(Session)
-    sound.audio = SimpleNamespace(sink="tv", set_volume=heard.append)  # type: ignore[assignment]
-    sound.muted_at = sound.game = None
-    louder, quieter = Change(Setting.VOLUME, 1), Change(Setting.VOLUME, -1)
-    assert app._values() == {Setting.VOLUME: "100%", Setting.SOUND: "On"}
-    app._change(Change(Setting.VOLUME, 0))  # The button that confirms changes no volume.
+    settings.change(library=str(tmp_path))
+    session = Session(tv.WindowOutput())
+    session.audio = SimpleNamespace(sink="tv", set_volume=heard.append)  # type: ignore[assignment]
+    player = Player(Loop(monkeypatch, session).app.browser.pages)
+    player.go("Settings", "Audio")
+    assert player.values == {"Volume": "100%", "Sound": "On"}
+    player.press(Action.CONFIRM)  # The button that confirms changes no volume.
     assert told == []
-    for _ in range(2):
-        assert app._change(louder) is None
-    assert app._values()[Setting.VOLUME] == "110%"
+    player.press(Action.PAGE_DOWN, Action.PAGE_DOWN)
+    assert player.values["Volume"] == "110%"
     assert told == [105, 110]
     # Sound that is off is no setting.
-    for step in (0, 1):
-        app._change(Change(Setting.SOUND, step))
-        assert app._values()[Setting.SOUND] == ("On" if step else "Off")
-        assert heard[-1] == (110 if step else 0)
+    for now, volume in (("Off", 0), ("On", 110)):
+        player.go("Sound")
+        assert (player.values["Sound"], heard[-1]) == (now, volume)
     # Turning the volume brings the sound back, also at its end, where the volume stays.
     settings.change(volume=150)
-    app._change(Change(Setting.SOUND, 0))
-    app._change(louder)
-    assert app._values() == {Setting.VOLUME: "150%", Setting.SOUND: "On"}
+    player.go("Sound")
+    player.to("Volume")
+    player.press(Action.PAGE_DOWN)
+    assert player.values == {"Volume": "150%", "Sound": "On"}
     assert (told, heard[-1]) == ([105, 110], 150)
 
     def full(*_: object) -> None:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(paths, "write_atomic", full)
-    assert "No space left" in str(app._change(quieter))
-    assert app._values()[Setting.VOLUME] == "150%"
-    assert told == [105, 110]
-    # With the sound on the PC, the Audio list has nothing to show.
-    sound.audio.sink = None
-    assert app._values() == {}
+    player.press(Action.PAGE_UP)
+    assert "No space left" in str(player.pages.message)
+    assert (player.values["Volume"], told) == ("150%", [105, 110])
+    # With the sound on the PC, the Audio list has nothing to show, and closes.
+    session.audio.sink = None
+    assert player.title == "Settings"

@@ -12,15 +12,12 @@ from typing import Any
 
 import pytest
 
-from tests.test_saver import Clock, make_app
+from tests.player import GAME, Clock, Loop
+from tests.test_browser import touch
 from tubeplay.base import settings
-from tubeplay.base.settings import Settings
 from tubeplay.games.library import Game
-from tubeplay.games.systems import BY_FOLDER
+from tubeplay.play.session import Session
 from tubeplay.screens import live, tv
-
-ON = Settings(live_code=True)
-GAME = Game(BY_FOLDER["nintendo_snes"], Path("Game.sfc"), "Game")
 
 
 class Trial:
@@ -97,98 +94,119 @@ def test_an_edit_that_is_taken_back_is_no_news(tmp_path: Path) -> None:
 
 IN_A_COPY = """
 from pathlib import Path
+from tests.player import MenuPlayer
 from tubeplay.screens import live, tv
-from tubeplay.screens.browser import Action
+from tubeplay.screens.window import Action
 
-FILE = Path("tubeplay/screens/ingame.py")
+FILE = Path("tubeplay/screens/menu.py")
 
 def edit(old, new):
     text = FILE.read_text()
     assert text.count(old) == 1, old
     FILE.write_text(text.replace(old, new))
 
-app = tv.TvApp.__new__(tv.TvApp)
-app._make_menu = lambda _: tv.InGameMenu("Game", "System", Path("x"), "Game", has_options=False)
-app._fill_menu = lambda *_: None
-first, menu = type(app), app._make_menu(None)
-menu.act(Action.UP)
-menu.act(Action.UP)
+made = []
 
-edit('("Relaunch", "")', '("Start Over", "")')
-fresh = app._renew_menu(None, None, menu)
-assert fresh is not menu
-assert fresh.main_items[fresh.main_cursor][0] == "Start Over"
-assert isinstance(app, tv.TvApp) and type(app) is not first
-assert fresh.act(Action.UP) is None and fresh.act(Action.BACK).kind is tv.CommandKind.RESUME
+def make(game, running, overlay):
+    nothing = [lambda *_: None] * 3
+    made.append(tv.Menu(menu.session, game, running, overlay, menu.app, *nothing, None))
+    return made[-1]
+
+player = MenuPlayer(Path("library"))
+menu = player.menu
+app = tv.TvApp.__new__(tv.TvApp)
+app.__dict__ |= {"menu": menu, "menu_code": None, "in_menu": True, "standing": (None, 0.0)}
+app.__dict__ |= {"session": menu.session, "_make_menu": make, "_new_code": lambda: len(made)}
+app.saver = tv.Saver()
+first = type(app)
+player.press(Action.UP, Action.UP)
+assert player.row.label == "Relaunch"
+
+edit('Row("Relaunch"', 'Row("Start Over"')
+app._renew_menu()
+fresh = app.menu
+assert fresh is not menu and type(app) is not first and isinstance(app, tv.TvApp)
+assert fresh.pages.selected.label == "Start Over"
+# The buttons still come from the code of before, and mean the same.
+fresh.pages.press(Action.UP)
+assert fresh.pages.selected.label == "Console Reset"
 
 second = type(app)
-edit("items = self.main_items\\n        list_x", "items = self.no_such_items\\n        list_x")
-assert app._renew_menu(None, None, fresh) is fresh
+edit("picture, aspect = self.picture", "picture, aspect = self.no_such_picture")
+app._renew_menu()
+assert app.menu is fresh
 assert type(app) is second is tv.TvApp
-assert len(fresh.render()) == 320 * 240 * 4
-assert app._renew_menu(None, None, None) is None
+assert len(tv.draw.pixels(app._scene())) == 320 * 240 * 4
 print("done")
 """
 
 
 def test_the_menu_of_a_running_game_takes_new_code_or_stays_as_it_is(tmp_path: Path) -> None:
-    shutil.copytree(live.PACKAGE, tmp_path / "tubeplay", ignore=lambda *_: {"__pycache__"})
+    for name in ("tubeplay", "tests"):
+        shutil.copytree(
+            live.PACKAGE.parent / name, tmp_path / name, ignore=lambda *_: {"__pycache__"}
+        )
     done = subprocess.run(
-        [sys.executable, "-c", IN_A_COPY], cwd=tmp_path, capture_output=True, text=True, check=False
+        [sys.executable, "-c", IN_A_COPY],
+        cwd=tmp_path,
+        env=os.environ | {"XDG_CONFIG_HOME": str(tmp_path), "XDG_DATA_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert done.stdout == "done\n", done.stderr
     # The second edit does not run, and the log says why.
-    assert "no_such_items" in done.stderr
+    assert "no_such_picture" in done.stderr
     # The trial finds that, too, so that the menu would not even be asked to change.
     trial = [sys.executable, "-m", "tubeplay.screens.live"]
     assert subprocess.run(trial, cwd=tmp_path, capture_output=True, check=False).returncode
     assert subprocess.run(trial, cwd=live.PACKAGE.parent, check=False).returncode == 0
 
 
+def session_in(root: Path) -> Session:
+    settings.change(library=str(touch(root, "nintendo_snes/Game.sfc")), live_code=True)
+    return Session(tv.WindowOutput())
+
+
 def test_the_game_list_makes_way_for_new_code_only_when_asked_to(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def run(chosen: Settings, *, new: bool = True, pattern: bool = False) -> str | None:
-        app = make_app(tmp_path, Clock(), [])
-        vars(app.session)["settings"] = chosen
+    def run(*, asked: bool = True, new: bool = True, pattern: bool = False) -> str | None:
+        session = session_in(tmp_path)
+        settings.change(live_code=asked)
+        app = Loop(monkeypatch, session).app
         app.code = SimpleNamespace(ready=lambda: (("a", 1, 1),) if new else None)  # type: ignore[assignment]
         app.pattern = pattern
-        monkeypatch.setattr(app, "draw", lambda: None)
         app.run()
         return app.again
 
-    assert run(ON) == ""
-    assert run(ON, new=False) is None
-    assert run(Settings()) is None
-    assert run(ON, pattern=True) is None  # The player is placing the signal.
+    assert run() == ""
+    assert run(new=False) is None
+    assert run(asked=False) is None
+    assert run(pattern=True) is None  # The player is placing the signal.
 
 
 def test_relaunch_takes_the_new_code_along(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def play(chosen: Settings) -> tuple[int, str | None]:
-        app = make_app(tmp_path, Clock(), [])
-        vars(app.session)["settings"] = chosen
-        app.code = SimpleNamespace(ready=lambda: (("a", 1, 1),))  # type: ignore[assignment]
-        ran: list[Game] = []
-
-        def once(game: Game) -> None:
-            ran.append(game)
-            app.relaunch = len(ran) < 3
-
-        monkeypatch.setattr(app, "_play_once", once)
-        app.play(GAME)
-        return len(ran), app.again
-
-    assert play(ON) == (1, "nintendo_snes/Game.sfc")
-    assert play(Settings()) == (3, None)
+    session = session_in(tmp_path)
+    app = Loop(monkeypatch, session).app
+    app.code = SimpleNamespace(ready=lambda: (("a", 1, 1),))  # type: ignore[assignment]
+    played: list[Game] = []
+    monkeypatch.setattr(app, "play", played.append)
+    for asked in (True, False):
+        settings.change(live_code=asked)
+        app.relaunch = True
+        app._after_game(GAME, None)
+    assert app.again == "nintendo_snes/Game.sfc"
+    assert played == [GAME]  # Without the setting it goes on with the code that it has.
 
 
 def test_a_new_session_can_start_with_a_game(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app = make_app(tmp_path, Clock(), [])
+    session = session_in(tmp_path)
+    settings.change(live_code=False)
+    app = Loop(monkeypatch, session).app
     played: list[Game] = []
-    app.session.library = SimpleNamespace(find={GAME.key: GAME}.get)  # type: ignore[assignment]
-    monkeypatch.setattr(app, "draw", lambda: None)
     monkeypatch.setattr(app, "play", played.append)
     app.run(GAME.key)
     assert played == [GAME]
@@ -212,7 +230,8 @@ def test_the_tv_is_off_before_a_new_session_starts(monkeypatch: pytest.MonkeyPat
 
         class App:
             def __init__(self, *_: object, **__: object) -> None:
-                self.again, self.stopping = again, stop
+                self.again, self.stopping, self.window = again, stop, self
+                self.inputs = SimpleNamespace(client=SimpleNamespace(close=lambda: None))
 
             def run(self, first: str) -> None:
                 did.append(f"run {first}")

@@ -60,7 +60,8 @@ only_mutate = [
     "tubeplay/games/library.py",
     "tubeplay/play/failures.py",
     "tubeplay/screens/browser.py",
-    "tubeplay/screens/ingame.py",
+    "tubeplay/screens/menu.py",
+    "tubeplay/screens/pages.py",
 ]
 pytest_add_cli_args_test_selection = [
     "tests/test_helper.py",
@@ -72,7 +73,8 @@ pytest_add_cli_args_test_selection = [
     "tests/test_library.py",
     "tests/test_failures.py",
     "tests/test_browser.py",
-    "tests/test_ingame.py",
+    "tests/test_menu.py",
+    "tests/test_loop.py",
 ]
 disable_mutation_types = ["string.lower", "string.upper", "string.wrap"]
 also_copy = ["build", "tools"]

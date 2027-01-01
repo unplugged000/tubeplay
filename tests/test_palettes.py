@@ -4,16 +4,16 @@ from pathlib import Path
 
 import pytest
 
+from tests.player import BrowserPlayer, Loop, MenuPlayer, Player
+from tests.test_browser import touch
 from tubeplay.base import paths, settings
 from tubeplay.base.settings import Scheme, Settings
-from tubeplay.games.library import Library
 from tubeplay.play.session import Session
-from tubeplay.screens import icons, tv
-from tubeplay.screens.browser import Action, Browser
-from tubeplay.screens.ingame import Canvas, InGameMenu, draw_scroll
-from tubeplay.screens.palettes import PALETTES, Colour, Palette
-
-OPEN = (Action.UP, Action.UP, Action.CONFIRM, Action.DOWN, Action.DOWN, Action.CONFIRM)
+from tubeplay.screens import browser, draw, icons, tv, window
+from tubeplay.screens.draw import HEIGHT, WIDTH, Scene
+from tubeplay.screens.pages import Page, Row
+from tubeplay.screens.palettes import PALETTES, Colour
+from tubeplay.screens.window import Action
 
 
 def _light(colour: Colour) -> float:
@@ -59,7 +59,7 @@ def test_every_scheme_has_colors_and_a_name_of_its_own() -> None:
     assert len({look.name for look in PALETTES.values()}) == len(Scheme)
     assert {len(look.trim) for look in PALETTES.values()} == {1, 4}
     # A name leaves room for the small picture of its scheme.
-    assert all(tv.MARGIN_X + 8 * len(look.name) < tv.SWATCH_X for look in PALETTES.values())
+    assert all(draw.MARGIN + 8 * len(one.name) < draw.SWATCH_X for one in PALETTES.values())
 
 
 def test_the_setting_survives_and_an_unknown_scheme_is_the_default() -> None:
@@ -70,89 +70,70 @@ def test_the_setting_survives_and_an_unknown_scheme_is_the_default() -> None:
         assert settings.load().scheme is Scheme.TUBEPLAY
 
 
-@pytest.fixture
-def browser(tmp_path: Path) -> Browser:
-    (tmp_path / "roms/nintendo_snes").mkdir(parents=True)
-    (tmp_path / "roms/nintendo_snes/Game.sfc").touch()
-    return Browser(Library(tmp_path), tv.VISIBLE_ROWS)
-
-
-def test_a_scheme_shows_at_once_and_goes_again_unless_confirmed(browser: Browser) -> None:
-    chosen = [Scheme.GENESIS]
-    browser.scheme = lambda: chosen[0]
-    for action in OPEN:
-        assert browser.shown_scheme() is Scheme.GENESIS
-        browser.act(action)
-    assert browser.page.title == "Colors"
-    # The cursor stands on the one in use, so opening the list changes nothing.
-    assert browser.shown_scheme() is Scheme.GENESIS
-    assert tv.tips_for(browser) == ""
-    browser.act(Action.DOWN)
-    assert browser.shown_scheme() is Scheme.MEGA_DRIVE
-    assert tv.tips_for(browser).startswith(f"{icons.CONFIRM} Keep")
-    browser.act(Action.BACK)
-    assert browser.shown_scheme() is Scheme.GENESIS
-
-    browser.act(Action.CONFIRM)
-    browser.act(Action.DOWN)
-    assert browser.act(Action.CONFIRM) is Scheme.MEGA_DRIVE
-    chosen[0] = Scheme.MEGA_DRIVE
-    marked = [row.label for row in browser.page.rows if browser.value(row) == "Chosen"]
-    assert marked == ["Mega Drive"]
-    browser.refresh()  # The PC app changed something: the cursor stays.
-    assert browser.shown_scheme() is Scheme.MEGA_DRIVE
-    browser.act(Action.BACK)
-    assert browser.shown_scheme() is Scheme.MEGA_DRIVE
-
-
-def test_a_confirmed_scheme_is_saved_and_told_to_the_setup_window(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_scheme_shows_at_once_and_is_kept_only_when_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     told: list[Scheme] = []
     monkeypatch.setattr(tv, "report_settings", lambda: told.append(settings.load().scheme))
-    app = tv.TvApp.__new__(tv.TvApp)
-    app.session = session = Session.__new__(Session)
-    monkeypatch.setattr(session, "show_choice", lambda: None)
+    settings.change(library=str(tmp_path), scheme=Scheme.GENESIS)
+    loop = Loop(monkeypatch, Session(tv.WindowOutput()))
+    player, browsing = Player(loop.app.browser.pages), loop.app.browser
+
+    def look() -> str:
+        """Return the scheme of the picture on the TV."""
+        loop.app.show()
+        (fill, *_) = loop.window.pictures[-1].parts
+        (name,) = (one.name for one in PALETTES.values() if fill[1] == one.background)
+        return name
+
+    player.go("Settings")
+    assert look() == "Genesis"
+    player.go("Colors")
+    # The cursor stands on the one in use, so opening the list changes nothing.
+    assert look() == "Genesis"
+    assert browsing.words() == ("", "")
+    player.press(Action.DOWN)
+    assert look() == "Mega Drive"
+    assert browsing.words()[1].startswith(f"{icons.CONFIRM} Keep")
+    player.press(Action.BACK)
+    assert look() == "Genesis"
+    assert told == []
+
+    player.press(Action.CONFIRM, Action.DOWN)
     for _ in range(2):  # The second time changes nothing.
-        assert app._choose_scheme(Scheme.N64) is None
-        assert told == [Scheme.N64]
-    assert app._look() is PALETTES[Scheme.N64]
+        player.press(Action.CONFIRM)
+        assert told == [Scheme.MEGA_DRIVE]
+    assert [name for name, value in player.values.items() if value == "Chosen"] == ["Mega Drive"]
+    player.press(Action.BACK)
+    assert look() == "Mega Drive"
 
 
 @pytest.mark.parametrize("scheme", Scheme)
 def test_the_in_game_menu_has_the_colors_of_the_scheme(tmp_path: Path, scheme: Scheme) -> None:
     look = PALETTES[scheme]
-    menu = InGameMenu("Game", "System", tmp_path, "Game", has_options=False, palette=look)
-    picture = menu.render()
+    picture = draw.pixels(draw.menu(MenuPlayer(tmp_path).pages, look, 0))
 
     def at(x: int, y: int) -> tuple[int, ...]:
-        return tuple(picture[(y * 320 + x) * 4 :][:3])
+        return tuple(picture[(y * WIDTH + x) * 4 :][:3])
 
     assert (at(0, 0), at(5, 100), at(15, 40)) == (look.panel, look.background, look.bar)
     assert (at(0, 27), at(0, 28), at(0, 29)) == (look.panel, look.trim[0], look.trim[0])
     assert at(319, 29) == look.trim[-1]
 
 
-class Boxes:
-    """Keeps every box that was drawn."""
-
-    def __init__(self) -> None:
-        self.drawn: list[tuple[int, int, int, int]] = []
-
-    def box(self, x: int, y: int, width: int, height: int, _colour: Colour) -> None:
-        self.drawn.append((x, y, width, height))
-
-
-def scroll(top: int, visible: int, total: int) -> tuple[tuple[int, int], bool, bool]:
+def scroll(top: int, room: int, total: int) -> tuple[tuple[float, float], bool, bool]:
     """Return the scroll bar's part from top to bottom, and which arrows there are."""
-    on = Boxes()
-    draw_scroll(on, PALETTES[Scheme.TUBEPLAY], (300, 40, 100), top, visible, total)
-    if not on.drawn:
+    scene = Scene()
+    page = Page("Title", [Row("Row")] * total, room=room)
+    wide = scene.scroll(PALETTES[Scheme.TUBEPLAY], 40, 100, top, page)
+    places = [(part[2], part[4]) for part in scene.parts if part[0] == "box"]
+    assert wide == (draw.WIDE - draw.SCROLL_ROOM if places else draw.WIDE)
+    if not places:
         return (0, 0), False, False
-    (_, start, _, length), arrows = on.drawn[1], on.drawn[2:]
-    up = any(35 <= y < 40 for _, y, _, _ in arrows)
-    down = any(140 <= y < 145 for _, y, _, _ in arrows)
-    assert all(35 <= y < 40 or 140 <= y < 145 for _, y, _, _ in arrows)
+    (_, (start, length), *arrows) = places
+    up = any(35 <= y < 40 for y, _ in arrows)
+    down = any(140 <= y < 145 for y, _ in arrows)
+    assert all(35 <= y < 40 or 140 <= y < 145 for y, _ in arrows)
     return (start, start + length), up, down
 
 
@@ -166,25 +147,17 @@ def test_a_list_that_goes_on_says_so() -> None:
     assert scroll(4984, 16, 5000)[0] == (132, 140)
 
 
-def test_the_first_list_says_how_many_rows_are_out_of_sight(browser: Browser) -> None:
-    assert tv.status_for(browser) == ""  # All of it fits.
-    browser.visible = 5  # Two rows for Settings and Exit, and a line between.
-    browser.refresh()
-    assert tv.status_for(browser) == "1 more system below"
-    browser.visible = 4
-    browser.refresh()
-    assert tv.status_for(browser) == "2 more systems below"
-    for _ in range(3):  # Around to the last system.
-        browser.act(Action.UP)
-    assert tv.status_for(browser) == ""
-
-
-def test_a_canvas_takes_the_same_boxes_as_the_tv() -> None:
-    look: Palette = PALETTES[Scheme.GAME_BOY]
-    canvas = Canvas()
-    draw_scroll(canvas, look, (300, 40, 100), 0, 8, 16)
-    at = (40 * canvas.width + 300) * 4
-    assert tuple(canvas.pixels[at : at + 3]) == look.accent
+def test_the_first_list_says_how_many_rows_are_out_of_sight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    player = BrowserPlayer(touch(tmp_path, "nintendo_snes/Game.sfc"))
+    assert player.browser.words()[0] == ""  # All of it fits.
+    # Two rows are for Settings and Exit, and a line between.
+    for rows, about in ((5, "1 more system below"), (4, "2 more systems below")):
+        monkeypatch.setattr(browser, "VISIBLE", rows)
+        assert player.browser.words()[0] == about
+    player.press(*[Action.UP] * 3)  # Around to the last system.
+    assert player.browser.words()[0] == ""
 
 
 def test_the_pictures_show_the_buttons_that_do_it() -> None:
@@ -195,18 +168,16 @@ def test_the_pictures_show_the_buttons_that_do_it() -> None:
         (icons.EMULATOR, Action.EMULATOR),
         (icons.FAVORITE, Action.FAVORITE),
     ):
-        assert tv._ROLES[faces[icon]] is action
+        assert window._ROLES[faces[icon]] is action
     look = PALETTES[Scheme.TUBEPLAY]
     # The lit button of each diamond: below, right, left, above.
     lit = {}
     for icon in faces:
-        canvas = Canvas(20, 12)
-        icons.draw(canvas, 0, 1, icon, look.text, look)
-        bright = bytes((*look.bright, 255))
-        spots = [
-            at // 4 for at in range(0, len(canvas.pixels), 4) if canvas.pixels[at:][:4] == bright
-        ]
-        lit[icon] = (min(at % 20 for at in spots), min(at // 20 for at in spots), len(spots))
+        scene = Scene()
+        scene.line(0, 1, icon, look.text, look)
+        picture, bright = draw.pixels(scene), bytes((*look.bright, 255))
+        spots = [at for at in range(WIDTH * HEIGHT) if picture[at * 4 :][:4] == bright]
+        lit[icon] = (min(at % WIDTH for at in spots), min(at // WIDTH for at in spots), len(spots))
     assert lit == {
         icons.SOUTH: (3, 6, 9),
         icons.EAST: (6, 3, 9),

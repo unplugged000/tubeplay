@@ -200,6 +200,8 @@ class Library:
     def __init__(self, root: Path) -> None:
         self.root = root
         self._games: dict[str, list[Game]] = {}
+        # Tells whoever keeps something made of the games that it is out of date.
+        self.reloads = 0
         # When each folder under `roms/` last changed, and the folders that were in it then.
         self._folders: dict[Path, tuple[int, list[Path]]] = {}
         # The player's own copies of the games that recomps were made from.
@@ -214,6 +216,7 @@ class Library:
     def reload(self) -> None:
         """Forget cached scans so added or removed games and ports appear."""
         self._games.clear()
+        self.reloads += 1
 
     def stamp(self) -> dict[Path, int]:
         """Return when each folder that can have games last changed.

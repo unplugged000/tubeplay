@@ -28,7 +28,7 @@ from tubeplay.input.pads import Pad
 from tubeplay.play import session
 from tubeplay.play.retroarch import Launch
 from tubeplay.screens import tuner, tv
-from tubeplay.screens.browser import Action
+from tubeplay.screens.window import Action
 
 # What can go wrong at each kind of step.
 FAULTS = {
@@ -376,21 +376,24 @@ class Game:
         return None
 
 
-class Screen:
+class Window:
     """A window of the TV browser. The real one finds no TV when it is not there."""
 
     def __init__(self, world: World, *, windowed: bool) -> None:
         assert not windowed
         if world.step("window") or not world.in_desktop:
             raise sdl.SDLError("the TV is not among the monitors")
-        self.world, self.sdl = world, None
+        self.world = world
         world.windows += 1
 
     def close(self) -> None:
         self.world.windows -= 1
 
-    def __getattr__(self, name: str) -> Callable[..., None]:
-        return lambda *_: None
+    def size(self) -> tuple[int, int]:
+        return 2560, 240
+
+    def show(self, *_: object) -> None:
+        """Do nothing."""
 
 
 class Inputs:
@@ -398,8 +401,7 @@ class Inputs:
 
     held: Action | None = None
     window_changed = False
-    lost_pad = False
-    touched = False
+    lost_pad = touched = on_setting = False
 
     def __init__(self, world: World) -> None:
         self.world, self.client = world, self
@@ -561,7 +563,8 @@ def evening(
     monkeypatch.setattr(Cores, "verify", core)
     monkeypatch.setattr(paths, "write_atomic", world.write_atomic)
     monkeypatch.setattr(tv, "load_window_library", lambda: None)
-    monkeypatch.setattr(tv, "Screen", lambda *, windowed: Screen(world, windowed=windowed))
+    monkeypatch.setattr(sdl, "load", lambda: None)
+    monkeypatch.setattr(tv, "Window", lambda _, *, windowed: Window(world, windowed=windowed))
     monkeypatch.setattr(tv, "Inputs", lambda _: Inputs(world))
     monkeypatch.setattr(tv, "Commands", lambda *, follow: Commands(world, follow=follow))
     monkeypatch.setattr(

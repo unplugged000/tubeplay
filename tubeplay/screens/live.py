@@ -4,8 +4,7 @@ Off, unless "Follow code changes" is on in the PC app. Then new code
 
 - in the game list ends the session and starts it again. The TV goes dark
   meanwhile;
-- during a game replaces the in-game menu, also while it is open. The game goes
-  on, and so does the loop that waits for it, with the code it started with;
+- during a game replaces the in-game menu, also while it is open. The game goes on;
 - is there after Relaunch, which then starts the game from a new session.
 
 An edit is seldom one step, and half of one could end a game. So the files have
@@ -20,8 +19,13 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 from tubeplay.base import paths
+from tubeplay.games.cheats import Cheat
+from tubeplay.games.library import Game
+from tubeplay.games.systems import BY_FOLDER
 
 PACKAGE = paths.PROJECT / "tubeplay"
 # How long the files have to stay as they are, and how often to look, in seconds.
@@ -29,7 +33,7 @@ SETTLED, LOOK_EVERY = 1.0, 0.5
 # The game that a new session starts with, by its key.
 FIRST_GAME = "TUBEPLAY_FIRST_GAME"
 # What the in-game menu consists of, in the order in which the parts need each other.
-_MENU = ("font", "palettes", "icons", "ingame", "tv")
+_MENU = ("font", "palettes", "icons", "draw", "pages", "menu", "tv")
 
 # Name, time and size of each file.
 type Version = tuple[tuple[str, int, int], ...]
@@ -101,19 +105,31 @@ class Code:
 
 
 def draw_menus() -> None:
-    """Draw every screen of the in-game menu once, for an error to show up here."""
-    from tubeplay.games import core_options
-    from tubeplay.screens import ingame
+    """Draw every list of the in-game menu once, for an error to show up here."""
+    from tubeplay.screens import draw, menu, palettes
 
-    menu = ingame.InGameMenu("Game", "System", Path("/nonexistent"), "Game", has_options=True)
-    option = core_options.LiveOption("key", "Option", "a", (("a", "Off"), ("b", "On")), "Text.")
-    menu.set_options([option], {}, per_game=False)
-    menu.set_discs(["Disc 1", "Disc 2"], 0)
-    menu.set_cheats(["Cheat"], [])
-    menu.set_settings([ingame.MenuSetting("key", "Setting", "On", "Text.")])
-    for screen in ingame.ScreenKind:
-        menu.screen = screen
-        menu.render()
+    nothing = Path("/nonexistent")
+    session: Any = SimpleNamespace(
+        library=SimpleNamespace(states=lambda _: nothing, discs=lambda _: []),
+        cheats=[Cheat("Cheat", "code")],
+        cheats_on=[],
+        core_title="Core",
+        thumbnail_aspect=lambda _: 4 / 3,
+        handheld_unscaled_reason=lambda _: "",
+        cable_filter_on=lambda: False,
+    )
+    running: Any = SimpleNamespace(disc=lambda: (0, 2), live_options=nothing)
+    app: Any = SimpleNamespace(sound=lambda: ("100%", "On"), turn_volume=None, mute=None, keep=None)
+    # No overlay, and nobody who does what the menu asks for: no button is pressed here.
+    rest: Any = [None, app, *[lambda **_: None] * 4]
+    game = Game(BY_FOLDER["nintendo_gb"], Path("Game.gb"), "Game")
+    shown = menu.Menu(session, game, running, *rest)
+    for row in shown.build("main").rows:
+        shown.pages.restart()
+        if row.open is not None:
+            shown.pages.open(row.open)
+        scene = draw.menu(shown.pages, next(iter(palettes.PALETTES.values())), 9)
+        draw.pixels(scene)
 
 
 def reload_menu() -> Callable[[], None]:

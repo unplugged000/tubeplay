@@ -45,6 +45,6 @@ tubeplay has no box art, no save state on exit, and no language but English.
 | Which core options are fixed or offered, and how is one added? | `tubeplay/games/option_lists.py` |
 | How do choices, cheats and discs reach a core? | `native/libretro/coreoptions.c` |
 | What does each recomp need, and how is one added? | `tubeplay/games/recomps.py` |
-| What do the buttons do? | `tubeplay/screens/browser.py`, `_ROLES` in `tubeplay/screens/tv.py` |
+| What do the buttons do? | `tubeplay/screens/browser.py` and `menu.py`, `_ROLES` in `tubeplay/screens/window.py` |
 | Why did a game not start? | `tubeplay/play/failures.py` |
 | What does not work yet? | `./check` prints the known limits: those in C first, the others at the end. Each test says what to do about it |

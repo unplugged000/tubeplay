@@ -20,7 +20,6 @@ from tubeplay.games.recomps import Place, QuickSave, Recomp, Step
 from tubeplay.input.controllers import from_sdl
 from tubeplay.play import stage
 from tubeplay.play.stage import Stage, StageLaunch, StageSpec, controller_lines, write_secret
-from tubeplay.screens.ingame import InGameMenu, MenuSetting
 
 # It writes down what it is given. `exit N` ends it like a game that ends by itself.
 STAND_IN = """#!/bin/sh
@@ -380,26 +379,6 @@ def test_why_a_game_ended(
     game.command(f"exit {code}")
     game.process.wait(5)
     assert game.problem() == problem
-
-
-# --- tubeplay's own menu -----------------------------------------------------
-
-
-@pytest.mark.parametrize("has_states", [False, True])
-def test_the_menu_of_a_recomp(tmp_path: Path, has_states: bool) -> None:
-    menu = InGameMenu(
-        *("A Game", "Recomps", tmp_path, "a-game"),
-        has_options=False,
-        has_states=has_states,
-        has_reset=False,
-    )
-    menu.set_settings([MenuSetting("sound", "Sound", "On")])
-    # Not the game's own settings: a controller does not get through them safely.
-    assert [title for title, _ in menu.main_items] == [
-        "Resume",
-        *(("Save State", "Load State") if has_states else ()),
-        *("Settings", "Relaunch", "Close Game"),
-    ]
 
 
 # --- Save states -------------------------------------------------------------
