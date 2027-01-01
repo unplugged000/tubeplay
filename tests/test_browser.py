@@ -436,7 +436,7 @@ def test_browser_refreshes_added_and_removed_games_in_place(tmp_path: Path) -> N
     # Removing all ports pops the empty Ports page back to Home.
     first.unlink()
     second.unlink()
-    bump = max(s for _, s in stamp1) + 1_000_000_000
+    bump = max(stamp1.values()) + 1_000_000_000
     os.utime(ports, ns=(bump, bump))
     assert library.stamp() != stamp1
     library.reload()

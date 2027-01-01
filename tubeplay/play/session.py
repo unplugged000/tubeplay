@@ -18,6 +18,7 @@ from tubeplay.base.timing import (
     CrtMode,
     GameTiming,
     TvSignal,
+    is_better,
     nearest_mode,
     plan_modes,
     slow_timing,
@@ -537,7 +538,10 @@ class Session:
         return self.settings.signal, self.settings.signal_50
 
     def move_signal(self) -> None:
-        """Send the signal from its new position. No window may be on the TV."""
+        """Send the signal from its new position, with the modes that the Library needs now.
+
+        No window may be on the TV.
+        """
         self.audio.stop()
         menu_mode = self._plan()
         self.output.move(self.modes, menu_mode)
@@ -650,17 +654,21 @@ class Session:
             self.stop()
             raise
 
-    def _plan(self) -> CrtMode:
-        """Choose the modes for the Library and the TV. Return the TV browser's mode."""
+    def _modes_wanted(self) -> list[CrtMode]:
+        """Return the modes for the Library and the TV, as both are now."""
         chosen = self.settings
-        self.signals = self._signals()
         slow = slow_timing(chosen.limits)
         wanted = [MENU_TIMING, *all_timings(self.library, self.timings)]
         # Also without a 50 Hz game in the Library: the test pattern needs the mode.
         wanted += [slow] if slow else []
-        self.modes = plan_modes(
+        return plan_modes(
             wanted, chosen.limits, chosen.width, CAPACITY, chosen.signal, chosen.signal_50
         )
+
+    def _plan(self) -> CrtMode:
+        """Choose the modes for the Library and the TV. Return the TV browser's mode."""
+        slow = slow_timing(self.settings.limits)
+        self.modes, self.signals = self._modes_wanted(), self._signals()
         menu_mode = nearest_mode(self.modes, MENU_TIMING)
         self.menu_mode = menu_mode
         mode = nearest_mode(self.modes, slow) if slow else None
@@ -775,12 +783,27 @@ class Session:
         """Return the timing that the game's core reported. It holds in no other emulator."""
         return None if game.system.emulator else self.timings.get(game.key)
 
-    def mode_for(self, game: Game, choices: Mapping[str, str] | None = None) -> CrtMode:
+    def timing_of(self, game: Game, choices: Mapping[str, str] | None = None) -> GameTiming:
+        """Return the rate and the lines that a game gets, inside the TV's limits."""
         timing = game_timing(game, self.recorded(game))
         rate = core_options.stated_rate(game.system, choices or {})
         if rate is not None:
             timing = replace(timing, refresh=rate)
-        return nearest_mode(self.modes, self.settings.limits.clamp(timing))
+        return self.settings.limits.clamp(timing)
+
+    def mode_for(self, game: Game, choices: Mapping[str, str] | None = None) -> CrtMode:
+        return nearest_mode(self.modes, self.timing_of(game, choices))
+
+    def _mode_to_play(self, game: Game, choices: Mapping[str, str] | None = None) -> CrtMode:
+        """Return the game's mode. No window may be on the TV.
+
+        The TV may have no good one yet: the game is new in the Library, or its core has
+        told another rate since Start. Then the TV goes dark for a moment to get it.
+        """
+        now, timing = self.mode_for(game, choices), self.timing_of(game, choices)
+        if is_better(nearest_mode(self._modes_wanted(), timing), now, timing):
+            self.move_signal()
+        return self.mode_for(game, choices)
 
     def thumbnail_aspect(self, game: Game) -> float:
         """Return the display aspect ratio for a game's save state screenshot."""
@@ -827,7 +850,7 @@ class Session:
         core_title = self.cores.title(game.system.core)
         self.core_title = core_title
         self.choices = core_options.active(game, core_title)
-        mode = self.mode_for(game, self.choices)
+        mode = self._mode_to_play(game, self.choices)
         area = place_area(self.settings.area, mode.width, mode.lines)
         picture = picture_for(self.settings, game, area.height, self.choices)
         overlay_path = self._open_overlay(area, picture)
@@ -877,7 +900,7 @@ class Session:
         tell_slow: Say,
     ) -> None:
         self.cheats, self.cheats_on = [], []
-        mode = self.mode_for(game)
+        mode = self._mode_to_play(game)
         area = place_area(self.settings.area, mode.width, mode.lines)
         picture = picture_for(self.settings, game, area.height)
         launch = StageLaunch(

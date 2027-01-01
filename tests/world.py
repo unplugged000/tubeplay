@@ -335,9 +335,10 @@ class Game:
         return not self.alive and self.fault != "holder killed"
 
     def timing(self) -> GameTiming | None:
-        return (
-            None if self.fault == "exits early" else GameTiming(60.0, 224 + len(self.world.games))
-        )
+        """Report another rate the second time, so that the third start needs a new mode."""
+        count = len(self.world.games)
+        refresh = 60.0 if count == 1 else 59.5
+        return None if self.fault == "exits early" else GameTiming(refresh, 224 + count)
 
     def log_text(self) -> str:
         return ""

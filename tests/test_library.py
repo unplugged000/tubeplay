@@ -63,6 +63,41 @@ def test_a_link_that_leads_back_is_not_followed(tmp_path: Path) -> None:
     assert titles(library, "nintendo_nes").count("a") <= 3
 
 
+def test_the_stamp_sees_a_new_game_wherever_it_is(tmp_path: Path) -> None:
+    roms, library = tmp_path / "roms", Library(tmp_path)
+    for folder in ("nintendo_snes/Hacks/Deep", "nintendo_snes/_hidden", "ports/game"):
+        (roms / folder).mkdir(parents=True)
+    (roms / "nintendo_snes/Hacks/back").symlink_to(roms / "nintendo_snes")
+    for name, counts in (
+        ("nintendo_snes/One.sfc", True),
+        ("nintendo_snes/Hacks/Two.sfc", True),
+        ("nintendo_snes/Hacks/Deep/Three.sfc", True),
+        ("nintendo_snes/Hacks/New/Four.sfc", True),
+        ("nintendo_snes/_hidden/Five.sfc", False),
+        # Ports keep their own saves and logs there.
+        ("ports/game/save.dat", False),
+    ):
+        before = library.stamp()
+        path = roms / name
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+        later = path.parent.stat().st_mtime_ns + 1_000_000_000
+        os.utime(path.parent, ns=(later, later))  # Two changes can share a clock tick.
+        assert (library.stamp() != before) == counts, name
+        assert library.stamp() == library.stamp()
+
+
+def test_a_folder_that_cannot_be_read_hides_no_other(tmp_path: Path) -> None:
+    library, roms = Library(tmp_path), tmp_path / "roms"
+    assert library.stamp() == {}
+    for name in ("nintendo_snes/A", "nintendo_snes/B", "nintendo_snes/C"):
+        (roms / name).mkdir(parents=True)
+    (roms / "nintendo_snes/B").chmod(0)
+    shown = {path.name for path in library.stamp()}
+    (roms / "nintendo_snes/B").chmod(0o700)
+    assert shown == {"roms", "nintendo_snes", "A", "C"}
+
+
 def test_a_name_that_is_not_utf8_still_has_a_title(tmp_path: Path) -> None:
     folder = tmp_path / "roms/nintendo_nes"
     folder.mkdir(parents=True)

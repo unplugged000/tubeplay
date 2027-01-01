@@ -165,7 +165,7 @@ def make_app(tmp_path: Path, clock: Clock, steps: list[Step]) -> tv.TvApp:
     app.pattern_slow, app.tuner = False, None
     app.standing, app.standing_since, app.slid = (), 0.0, 0
     app.menu_standing, app.menu_standing_since, app.menu_slid = (), 0.0, ()
-    app.library_stamp, app.next_library_look = (), float("inf")
+    app.library_stamp, app.next_library_look = {}, float("inf")
     app.saver = Saver(1, clock)
     app.browser = Browser(Library(tmp_path), Lists(), save=lambda _: None)
     app.inputs = Script(app, clock, steps)  # type: ignore[assignment]

@@ -9,6 +9,7 @@ from tubeplay.base.timing import (
     GameTiming,
     TvLimits,
     TvSignal,
+    is_better,
     make_mode,
     nearest_mode,
     plan_modes,
@@ -89,6 +90,20 @@ def test_too_many_timings_are_merged_to_fit() -> None:
     ]
     merged = plan_modes(tail, TvLimits(), capacity=3)
     assert [round(m.refresh, 2) for m in merged] == [55.0, 58.0, 59.95]
+
+
+def test_a_better_mode_has_enough_lines_or_a_rate_that_is_clearly_closer() -> None:
+    now, game = make_mode(GameTiming(60, 240)), GameTiming(59.7, 224)
+    assert is_better(make_mode(GameTiming(59.7, 240)), now, game)
+    assert is_better(make_mode(GameTiming(60, 256)), now, GameTiming(60, 250))
+    assert is_better(make_mode(GameTiming(55, 256)), now, GameTiming(60, 250))
+    assert not is_better(now, now, game)
+    for refresh in (59.3, 60.3):
+        assert not is_better(make_mode(GameTiming(refresh, 240)), now, game)
+    assert not is_better(make_mode(GameTiming(59.96, 240)), now, game)  # Hardly.
+    assert not is_better(
+        make_mode(GameTiming(59.7, 240)), make_mode(GameTiming(60, 256)), GameTiming(59.7, 250)
+    )
 
 
 def test_nearest_mode_prefers_enough_lines_over_refresh() -> None:

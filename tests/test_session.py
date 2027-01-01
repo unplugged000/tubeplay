@@ -212,6 +212,64 @@ def test_session_plans_modes_from_the_library(home: Path) -> None:
     assert output.calls == ["start", "stop"]
 
 
+@pytest.mark.parametrize(
+    ("name", "limits", "lines", "refresh", "moves"),
+    [
+        ("nintendo_gba/new.gba", TvLimits(), 240, 59.7275, 1),
+        ("arcade_fbneo/bchopper.zip", TvLimits(min_refresh=50, max_lines=288), 256, 55.0176, 1),
+        # A 50 Hz mode of 240 lines is always there, for the test pattern.
+        ("nintendo_nes/new (Europe).nes", TvLimits(min_refresh=50), 240, 50.007, 0),
+    ],
+)
+def test_a_game_that_is_new_since_start_gets_a_mode_of_its_own(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    limits: TvLimits,
+    lines: int,
+    refresh: float,
+    moves: int,
+) -> None:
+    monkeypatch.setattr(session, "RetroArch", FakeGame)
+    monkeypatch.setattr(FakeGame, "made", [])
+    monkeypatch.setattr(FakeGame, "timing", lambda _: None)
+    settings.save(replace(settings.load(), limits=limits))
+    output = FakeOutput()
+    current = Session(output)
+    current.start()
+    path = home / "library/roms" / name
+    path.parent.mkdir(exist_ok=True)
+    path.touch()
+    current.library.reload()
+    game = current.library.find(name)
+    assert game is not None
+    for _ in range(2):  # Once is enough: the TV goes dark each time.
+        current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
+        mode = FakeGame.made[-1].mode
+        assert mode in output.modes
+        assert mode.lines == lines
+        assert mode.refresh == pytest.approx(refresh, abs=0.01)
+        assert output.calls.count("move") == moves
+        current.finish(game)
+
+
+@pytest.mark.usefixtures("home")
+def test_a_game_that_was_there_at_start_moves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session, "RetroArch", FakeGame)
+    monkeypatch.setattr(FakeGame, "timing", lambda _: None)
+    output = FakeOutput()
+    current = Session(output)
+    current.start()
+    for system in current.library.systems():
+        for game in current.library.games(system):
+            # What its core reports is never exactly what was planned.
+            timing = current.timing_of(game)
+            current.timings[game.key] = replace(timing, refresh=timing.refresh + 0.03)
+            current.launch(PreparedCore(game), [], lambda: False, lambda _: None)
+            current.finish(game)
+    assert "move" not in output.calls
+
+
 @pytest.mark.usefixtures("home")
 def test_a_rate_from_a_core_option_is_known_before_the_start(
     monkeypatch: pytest.MonkeyPatch,

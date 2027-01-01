@@ -179,14 +179,17 @@ def _leads_back(path: Path) -> bool:
     return any(folder.resolve() == target for folder in ancestors)
 
 
+def _searched(folder: Path, names: Iterable[str]) -> list[str]:
+    """Return which of the folders in a folder can have games."""
+    return sorted(
+        name for name in names if not name.startswith((".", "_")) and not _leads_back(folder / name)
+    )
+
+
 def _files(root: Path) -> list[Path]:
     found = []
     for folder, folders, names in os.walk(root, followlinks=True):
-        folders[:] = sorted(
-            name
-            for name in folders
-            if not name.startswith((".", "_")) and not _leads_back(Path(folder) / name)
-        )
+        folders[:] = _searched(Path(folder), folders)
         found += [Path(folder) / name for name in names if not name.startswith(".")]
     return found
 
@@ -197,6 +200,8 @@ class Library:
     def __init__(self, root: Path) -> None:
         self.root = root
         self._games: dict[str, list[Game]] = {}
+        # When each folder under `roms/` last changed, and the folders that were in it then.
+        self._folders: dict[Path, tuple[int, list[Path]]] = {}
         # The player's own copies of the games that recomps were made from.
         self.originals: dict[str, Found] = {}
 
@@ -210,24 +215,27 @@ class Library:
         """Forget cached scans so added or removed games and ports appear."""
         self._games.clear()
 
-    def stamp(self) -> tuple[tuple[str, int], ...]:
-        """Return a cheap directory mtime fingerprint of `roms/` and its system folders."""
-        roms = self.root / "roms"
-        try:
-            items: list[tuple[str, int]] = [("", roms.stat().st_mtime_ns)]
-            with os.scandir(roms) as entries:
-                for entry in entries:
-                    if entry.name.startswith("."):
-                        continue
-                    try:
-                        if entry.is_dir():
-                            items.append((entry.name, entry.stat().st_mtime_ns))
-                    except OSError:
-                        continue
-            items.sort()
-            return tuple(items)
-        except OSError:
-            return ()
+    def stamp(self) -> dict[Path, int]:
+        """Return when each folder that can have games last changed.
+
+        Cheap: it reads again only the folders that did. What is inside a port's own folder
+        does not count, as ports keep their saves and logs there.
+        """
+        roms, stamp = self.root / "roms", {}
+        waiting = [roms]
+        while waiting:
+            folder = waiting.pop()
+            try:
+                changed = folder.stat().st_mtime_ns
+                if self._folders.get(folder, (0,))[0] != changed:
+                    names = [entry.name for entry in os.scandir(folder) if entry.is_dir()]
+                    inside = [] if folder == roms / PORTS.folder else _searched(folder, names)
+                    self._folders[folder] = changed, [folder / name for name in inside]
+            except OSError:
+                continue
+            stamp[folder] = changed
+            waiting += self._folders[folder][1]
+        return stamp
 
     def systems(self) -> list[System]:
         """Return the systems that have games, plus Recomps and Ports when present."""

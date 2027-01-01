@@ -250,6 +250,19 @@ def slow_timing(limits: TvLimits) -> GameTiming | None:
     return None
 
 
+# A mode this close to a game's rate, in Hz, is as good as the exact one: the game's sound
+# follows. An EDID cannot say a rate more exactly than about 0.01.
+SAME_RATE = 0.05
+
+
+def is_better(new: CrtMode, old: CrtMode, timing: GameTiming) -> bool:
+    """Return whether a game gains something from the new mode, such as lines or its own rate."""
+    lines = progressive_lines(timing.lines)
+    missing, missed = (max(0, lines - mode.lines) for mode in (new, old))
+    away, was = (abs(mode.refresh - timing.refresh) for mode in (new, old))
+    return missing < missed or (missing == missed and away < was - SAME_RATE)
+
+
 def nearest_mode(modes: Iterable[CrtMode], timing: GameTiming) -> CrtMode:
     """Return the mode that shows a game best.
 
