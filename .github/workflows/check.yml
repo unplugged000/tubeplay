@@ -23,8 +23,10 @@ jobs:
     container:
       # The Ubuntu that tubeplay needs, whatever the runner has.
       image: ubuntu:26.04
-      # The end-to-end tests make a sandbox inside this container. It needs these rights.
+      # A process that outlives its parent needs somebody to clear it up when it ends: --init.
+      # The end-to-end tests make a sandbox inside this container. It needs the rights after that.
       options: >-
+        --init
         --cap-add SYS_ADMIN --cap-add NET_ADMIN
         --security-opt seccomp=unconfined --security-opt apparmor=unconfined
         --security-opt systempaths=unconfined
