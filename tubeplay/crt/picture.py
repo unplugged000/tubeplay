@@ -64,7 +64,7 @@ def picture_dots(area: Area, picture: Picture) -> int:
 
 
 def fsr_size(area: Area, picture: Picture) -> tuple[int, int]:
-    """Return the square-pixel width and height for FSR before crt.slang places it."""
+    """Return FSR's square-pixel size. It has the TV's lines, so crt.slang only places it."""
     lines = min(picture.lines, area.height)
     dots = max(1, round(area.height * TV_ASPECT * round(picture.width_share, 4)))
     return dots, lines

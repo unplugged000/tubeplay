@@ -3,6 +3,7 @@
 Runs games through tubeplay's real Session on the real CRT TV (or with --dry on a
 software clock), with copies of the player's settings and BIOS folder and an empty
 saves folder, so nothing in the player's Library or settings is modified.
+Run `make` first. docs/timing.md has the rules for a measurement.
 
     PYTHONPATH=. /usr/bin/python3 -u tools/pace_check.py [OPTIONS] GAME_KEY...
 
@@ -11,6 +12,18 @@ Examples:
     tools/pace_check.py --state 1 --two-pass "sega_dc/Game (USA).chd"
     tools/pace_check.py --first-launch "nintendo_nes/Game (Europe).zip"
     tools/pace_check.py recomps/super-mario-64
+
+In the report:
+    late        frames that came more than 1.5 refreshes after the one before. The cause:
+                budget: it took longer than a refresh. margin: tvlease.c held it back too
+                long. clock: it left in time, and the driver showed it a refresh later
+    dupe        frames without a new picture: every second one in a 30 Hz game
+    core_time   the time inside the core. For a recomp, its own sleep counts too
+    lease_work  the whole frame, from the end of the hold to the finished picture
+    audio_wait  RetroArch's wait for the sound. Above 1 ms it costs frames
+    tv_clock    lead: how much earlier a picture must be ready. extra: time added after
+                late frames. faults: frames that left in time and came late in close
+                succession. moved: how often the refresh was found in a new place
 """
 
 from __future__ import annotations
@@ -1019,7 +1032,9 @@ def run_benchmark(args: argparse.Namespace) -> list[PaceReport]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("games", nargs="+", metavar="GAME_KEY", help="Library game key(s)")
     parser.add_argument(
         "--source-home",
@@ -1042,7 +1057,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--start-timeout", type=float, default=45.0, help="Max seconds for recomp launcher (45)"
     )
-    parser.add_argument("--dry", action="store_true", help="Software clock (TUBEPLAY_LEASE_DRY=1)")
+    parser.add_argument("--dry", action="store_true", help="Software clock, without sound")
     parser.add_argument("--desktop", action="store_true", help="Run through GNOME desktop")
     parser.add_argument(
         "--driver-reports", action="store_true", help="Disable real_refresh clock model"

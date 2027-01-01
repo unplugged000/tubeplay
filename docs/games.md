@@ -37,6 +37,9 @@ of them, in the Library's `bios` folder.
 | PC Engine CD | `roms/nec_pcecd` | `syscard3.pce`, `syscard2.pce`, `syscard1.pce` |
 | PlayStation | `roms/sony_psx` | `scph5501.bin`, `scph5500.bin`, `scph5502.bin` |
 
+Some choices in Core Options need a file of their own. UniBIOS on Neo-Geo goes inside
+`neogeo.zip`. Another region can need the BIOS of that region.
+
 ## Zip files and discs
 
 A cartridge game can stay in a zip file. tubeplay unpacks it when the game starts, and

@@ -168,8 +168,9 @@ frames stay on budget, and `./check` passes.
 - What only the player can try on the TV: the picture, sound from the TV and its stop with
   the pause, the controller and its rumble, that Select and Start together open only
   tubeplay's menu, and that a save is found again. Put it in the report.
-- ADR 0008, "Limits and workarounds": what the game cannot do here, and what was worked
-  around.
+- What the game cannot do here, and what was worked around: a comment beside the line in its
+  adapter that depends on it, or a known limit
+  ([Where a fact goes](../../../docs/development.md#where-a-fact-goes)).
 
 Report which games ran, for how long and what they showed, what is untested, and how many
 lines outside `recomps.py` the game needed. Commit when the player says so.

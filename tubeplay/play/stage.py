@@ -129,7 +129,7 @@ class StageSpec:
             quit="close",
             hidden=("guide",),
             capture="auto",
-            screen=(1280, 960),
+            screen=(1280, 960),  # Text of a fixed size is larger here.
             data=data,
         )
 
@@ -413,7 +413,7 @@ class Stage:
         return saved
 
     def load_state(self, source: Path) -> None:
-        """Load a state into the running game, as its quick save."""
+        """Load a state into the running game, as its quick save. It can miss the key."""
         quick, file = self._quick_save()
         self._late = None  # The state brings what this would do, such as a pak.
         shutil.copyfile(source, file)

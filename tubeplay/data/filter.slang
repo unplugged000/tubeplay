@@ -1,10 +1,11 @@
 #version 450
 
 // Softens each line of a game's picture as an analog cable does, before
-// crt.slang places it. docs/adr/0006 has the rules.
+// crt.slang places it. docs/adr/0006 says why it exists.
 //
-// It works on the values as they are, not on linear light, and draws as many
-// columns as the picture has dots on the TV. tools/filter_model.py is the same
+// It works on the values as they are. Linear light would thin dark outlines and
+// leave grey streaks beside bright objects. It draws as many columns as the
+// picture has dots on the TV. tools/filter_model.py is the same
 // in Python, and tools/shader_check.py compares the two.
 
 layout(push_constant) uniform Push
@@ -101,6 +102,7 @@ vec3 by_pixels(bool snes, float column)
 }
 
 // --- Filters that count in time: a notch and a low-pass, as in a circuit --------
+// Like a real SNES over composite, edges overshoot a little.
 
 // Every console draws its line in the same time, here 640 samples.
 const float LINE = 640.0;

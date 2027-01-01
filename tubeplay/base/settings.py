@@ -119,7 +119,8 @@ class Settings:
     gba_picture: Handheld = Handheld.ORIGINAL
     gb_picture: Handheld = Handheld.ORIGINAL
     handheld_scaler: Scaler = Scaler.BOX
-    sharp: bool = True  # How to fit a game with too many lines. See picture.py.
+    # Of a game with too many lines: most exact, or all blended, which ripples less.
+    sharp: bool = True
     # The analog filter of each system that has one, by the system's folder.
     filters: dict[str, Filter] = field(default_factory=dict)
     # The systems with their second emulator, by the system's folder. See systems.py.

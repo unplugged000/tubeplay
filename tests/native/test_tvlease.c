@@ -759,7 +759,7 @@ static void test_clock_invariants_across_random_traces(void)
       }
 
       /* Without a large shift of the raster, a small drift must not move the clock
-       * again and again. Known limit: beside a 75 Hz monitor it does. */
+       * again and again. Known limit: beside a 75 Hz monitor it can. */
       if (shift_frame == 0 && monitor == 75.0)
          storms_at_75 += pace.moved > 2;
       else if (shift_frame == 0)
@@ -803,11 +803,13 @@ static void test_clock_invariants_across_random_traces(void)
     * correction from a move. Then try it on a real TV beside a 75 Hz monitor. */
    if (!storms_at_75)
    {
-      fprintf(stderr, "The clock now stays in place beside a 75 Hz monitor.\n"
-                      "Good: delete that limit from %s.\n", __FILE__);
+      fprintf(stderr, "Trace 256 no longer shows that a 75 Hz monitor moves the clock.\n"
+                      "Play some thousand traces. If none does, delete that limit from %s.\n"
+                      "Otherwise play one that does.\n", __FILE__);
       exit(1);
    }
-   printf("known limit: beside a 75 Hz monitor the clock moves again and again\n");
+   printf("known limit: beside a 75 Hz monitor the clock can move again and again (%s)\n",
+          __FILE__);
    deadline = 0;
    monitor_phase = 0;
 }

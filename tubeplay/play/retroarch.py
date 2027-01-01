@@ -26,6 +26,7 @@ _ENVIRONMENT = {
     # RetroArch 1.22.2 sets PW_KEY_NODE_LATENCY to audio_latency (64+ ms), which
     # makes PipeWire drain in 1024-sample (21.3 ms) quanta and stall video frames.
     # A 256-sample (5.3 ms) quantum drains the ringbuffer smoothly without stalls.
+    # Before you change this or audio_latency, measure a Nintendo 64 and a 50 Hz game.
     "PIPEWIRE_LATENCY": "256/48000",
 }
 
@@ -104,6 +105,7 @@ FULL_WINDOW = 24  # ASPECT_RATIO_FULL
 FILL_SCREEN = 3  # RGUI_ASPECT_RATIO_LOCK_FILL_SCREEN
 POLL_LATE = 2
 # How many frames a game runs for each one shown while Select and R2 are held.
+# Nintendo 64 games reach only 2 to 3.
 # See native/libretro/coreoptions.c.
 FAST_FORWARD = 4
 # native/display/tvborrow.c needs less than this to end a game that hangs, and to give
@@ -564,7 +566,7 @@ class RetroArch:
 
     def load_state(self, slot: int) -> None:
         """Load the running game's state from `slot`."""
-        self.select_slot(slot)
+        self.select_slot(slot)  # LOAD_STATE_SLOT does not reset the preemptive frames.
         self.command("LOAD_STATE")
 
     def place(self, area: Area, picture: Picture) -> None:

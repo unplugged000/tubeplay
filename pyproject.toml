@@ -75,4 +75,4 @@ pytest_add_cli_args_test_selection = [
     "tests/test_ingame.py",
 ]
 disable_mutation_types = ["string.lower", "string.upper", "string.wrap"]
-also_copy = ["build"]
+also_copy = ["build", "tools"]

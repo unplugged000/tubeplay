@@ -53,7 +53,8 @@
 /* tubeplay waits longer than this. See RetroArch.stop(). */
 #define QUIT_MS 3000   /* For the game to end after a signal. */
 #define RETURN_MS 2000 /* For GNOME to settle after it was off the screen. */
-#define WATCH_MS 100   /* How often to look whether GNOME is on the screen. */
+#define WATCH_MS 100   /* How often to look whether GNOME is on the screen. A longer
+                          time makes a crash of GNOME likelier. */
 #define MAX_OFFERS 8
 
 static int64_t now_ms(void)

@@ -450,8 +450,9 @@ def test_the_newer_save_file_wins_and_the_older_one_stays(server: Server, tmp_pa
 
 
 @pytest.mark.xfail(
+    raises=AssertionError,
     reason="A save that is deleted in one place comes back from the other. To do: note in "
-    "share_files() which files both places had, and take one that is gone as deleted."
+    "share_files() which files both places had, and take one that is gone as deleted.",
 )
 @pytest.mark.parametrize("place", ["game", "library"])
 def test_a_deleted_save_file_stays_deleted(server: Server, tmp_path: Path, place: str) -> None:

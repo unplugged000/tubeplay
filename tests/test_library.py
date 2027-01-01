@@ -14,6 +14,7 @@ from tubeplay.games.library import (
     all_timings,
     arcade_games,
     game_timing,
+    is_european,
 )
 from tubeplay.games.records import MAX_RECENTS, Lists, load_timings, save_timings
 from tubeplay.games.systems import BY_FOLDER, RECOMPS, SYSTEMS
@@ -198,11 +199,23 @@ def test_reported_timing_corrects_the_table(tmp_path: Path) -> None:
     assert game_timing(game, GameTiming(60.10, 224)) == GameTiming(60.0988, 224)
     assert game_timing(game, GameTiming(50.01, 240)) == GameTiming(50.007, 240)
     assert game_timing(game, GameTiming(54.71, 240)) == GameTiming(54.71, 240)
+    # Close to the table's rate, and still another one.
+    assert game_timing(game, GameTiming(60.0, 240)) == GameTiming(60.0, 240)
+    assert game_timing(game, GameTiming(50.1, 240)) == GameTiming(50.1, 240)
+    # The next Start plans a mode for what the core reported.
+    assert GameTiming(60.0, 240) in all_timings(library, {game.key: GameTiming(60.0, 240)})
+    assert GameTiming(60.0, 240) not in all_timings(library, {})
     arcade = {g.path.stem: g for g in library.games(BY_FOLDER["arcade_fbneo"])}
     assert game_timing(arcade["sf2"]) == GameTiming(59.637405, 224)
     assert game_timing(arcade["sf2"], GameTiming(59.64, 240)) == GameTiming(59.637405, 240)
     assert game_timing(arcade["dbz2"]) == GameTiming(55.0, 256)
     assert game_timing(arcade["dbz2"], GameTiming(60.0, 256)) == GameTiming(60.0, 256)
+
+
+def test_which_names_mean_50_hz() -> None:
+    assert is_european("Game (Europe, Brazil)")
+    for regions in ("Brazil", "USA, Brazil", "USA, Europe, Brazil"):
+        assert not is_european(f"Game ({regions})")
 
 
 def test_lists(tmp_path: Path) -> None:

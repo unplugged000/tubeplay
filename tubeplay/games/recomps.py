@@ -1,8 +1,8 @@
 """The recomps that tubeplay knows: old games turned into programs for the PC.
 
-Each one has an adapter here, which is only data: where its release is, which
-original game it needs, what goes into its settings, and how to get past its
-launcher. stage.py runs them. See docs/adr/0008.
+Each one has an adapter here, which is mostly data: where its release is, which original
+game it needs, what goes into its settings, and how to get past its launcher. stage.py
+runs them. See docs/adr/0008.
 
 What holds for all of them is not here. The stage gives every game a 4:3 screen,
 and scales the picture. So an adapter sets only what a game would get wrong by
@@ -92,6 +92,8 @@ class File:
 class QuickSave:
     """The one save state that a game keeps by itself. tubeplay makes its slots of it."""
 
+    # An update of the recomp makes the older ones useless.
+
     file: str
     save: str  # The key that writes it.
     load: str
@@ -149,7 +151,7 @@ class Recomp:
     family: str = ""
     # The arcade sets that the game looks for in {data}/roms: links to the player's.
     sets: tuple[str, ...] = ()
-    # It draws with OpenGL.
+    # It draws with OpenGL, which needs Mesa's Zink on the NVIDIA driver.
     opengl: bool = False
     # It has functions of its own with the names of the C library's: see native/stage/tvapart.c.
     apart: bool = False
@@ -547,6 +549,7 @@ TWINE = Recomp(
     # The first start compiles the native game module locally from the ROM.
     made="cache/local-aot/2dea216d750d62f1407b32508df06d8a53b3cacc038683c9eabda2b2928bc8cd/receipt.txt",
     thread="TWINE ",
+    # Select stays hidden: it shows the game's objectives.
     settles=0.5,
     menu_key="Escape",
     # N64ModernRuntime's VI thread and RT64 present limiter run at exact 60 Hz.
@@ -589,6 +592,7 @@ UPRISING = Recomp(
         ),
     ),
     saves=("user", "states"),
+    # Nobody has tried it yet.
     quick_save=QuickSave("{data}/states/{code}/1.state", save="F5", load="F8"),
     menu_key="Escape",
     quit="close",
@@ -601,7 +605,7 @@ _ARCADE_REFRESH = 57.524
 
 
 def _cab603(key: str, title: str, game: str, chip: str, sets: tuple[str, ...]) -> Recomp:
-    """Return one of the two Sega Model 3 games that Cab603 plays."""
+    """Return one of the two Sega Model 3 games that Cab603, an emulator, plays."""
     return Recomp(
         key=key,
         title=title,
@@ -704,7 +708,7 @@ def _remodel(game: str, title: str, chip: str) -> Recomp:
         ),
         saves=(game,),
         quick_save=QuickSave(f"{{data}}/{game}/saves/quick.save", save="F5", load="F9"),
-        screen=(1280, 960),
+        screen=(1280, 960),  # Its text has a fixed size, and is larger here.
         menu_key="Escape",
         hidden=("guide",),
         refresh=_ARCADE_REFRESH,

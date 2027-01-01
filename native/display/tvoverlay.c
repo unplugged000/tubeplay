@@ -1,9 +1,9 @@
 /* Draws tubeplay's in-game menu over RetroArch and captures game screenshots.
  *
  * This is a Vulkan layer that sits above either native/display/tvlease.c (borrowed TV)
- * or the compositor's Vulkan WSI (desktop / simtv). During gameplay, it checks
- * two atomics in a shared memory file and passes vkQueuePresentKHR straight
- * through without touching the GPU.
+ * or the compositor's Vulkan WSI (desktop / simtv). On a borrowed TV, no window could
+ * open over the game. During gameplay, it checks three atomics in a shared memory file
+ * and passes vkQueuePresentKHR straight through without touching the GPU.
  *
  * When tubeplay opens its in-game menu, this layer:
  *   1. Captures the clean game frame from the swapchain image into a 160x120

@@ -41,8 +41,8 @@ class System:
     # cheats: the PC Engine core ignores the codes it gets, and the database's
     # arcade cheats are of the kind that RetroArch runs itself. See cheats.py.
     cheats: str = ""
-    # The emulator, if it is the second one for these games. It keeps its options and
-    # save states apart.
+    # The emulator, if it is the second one for these games. It keeps its options, saves
+    # and save states apart: neither reads the other's.
     emulator: str = ""
 
     @property
@@ -102,7 +102,7 @@ SYSTEMS: tuple[System, ...] = (
         "Neo-Geo CD",
         "neocd",
         _extensions("cue chd m3u"),
-        GameTiming(59.5999, 224),
+        GameTiming(59.5999, 224),  # 6042000 / (384 * 264)
         bios=("neocd/neocd_z.rom", "neocd/neocdz.zip", "neocd/neocd.bin", "neocd/front-sp1.bin"),
         options=option_lists.NEO_GEO_CD,
         offered=option_lists.NEO_GEO_CD_OFFERED,
@@ -136,7 +136,7 @@ SYSTEMS: tuple[System, ...] = (
         "Nintendo 64",
         "mupen64plus_next",
         _extensions("n64 v64 z64 bin u1"),
-        GameTiming(60.0, 240),
+        GameTiming(60.0, 240),  # The core reports whole numbers.
         pal_rate=50.0,
         options=option_lists.N64,
         offered=option_lists.N64_OFFERED,
@@ -232,6 +232,7 @@ SYSTEMS: tuple[System, ...] = (
         "Dreamcast",
         "flycast",
         _extensions("chd cdi gdi cue m3u"),
+        # 200e6 / (6355 * 525). While it boots, the core reports 59.8266 in 240 lines.
         GameTiming(59.9453, 240),
         pal_rate=50.0,
         options=option_lists.DREAMCAST,
@@ -252,6 +253,7 @@ SYSTEMS: tuple[System, ...] = (
         "nec_pcecd",
         "PC Engine CD",
         "mednafen_pce",
+        # No m3u: the core refuses them, so each disc counts as a game of its own.
         _extensions("cue ccd chd"),
         GameTiming(59.8261, 240),
         bios=("syscard3.pce", "syscard2.pce", "syscard1.pce"),
@@ -263,8 +265,8 @@ SYSTEMS: tuple[System, ...] = (
         "PlayStation",
         "swanstation",
         _extensions("exe psexe cue img iso chd pbp ecm mds psf m3u"),
-        GameTiming(59.8173, 240),
-        pal_rate=49.7468,
+        GameTiming(59.8173, 240),  # 53693175 / (3413 * 263)
+        pal_rate=49.7468,  # 53203425 / (3406 * 314)
         bios=("scph5501.bin", "scph5500.bin", "scph5502.bin"),
         options=option_lists.PLAYSTATION,
         offered=option_lists.PLAYSTATION_OFFERED,

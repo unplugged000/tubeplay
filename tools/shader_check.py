@@ -182,7 +182,7 @@ def _cas_vertical(up: float, mid: float, dn: float, peak: float = 0.24) -> float
 
 
 def expected(width: int, source: int, area: Any, picture: Picture, turns: int = 0) -> list[float]:
-    """Work out each TV line's level from the rules in docs/design.md.
+    """Work out each TV line's level from the rules in tubeplay/data/crt.slang.
 
     `source` is what lies down the TV: the game's rows, or its columns when it
     stands upright.

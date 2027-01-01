@@ -11,6 +11,7 @@
  * Input lag: the game waits inside vkQueuePresentKHR until its picture is on the
  * way to the TV and the time for the next one has come. Most games read the
  * controller right after that, so nothing old waits in a queue.
+ * (Not measured on the TV yet.)
  *
  * A game that uses OpenGL gets here through Mesa's Zink, which draws with Vulkan.
  */

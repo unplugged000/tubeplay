@@ -7,7 +7,7 @@ from tubeplay.base.timing import CrtMode
 MONITOR_NAME = "TUBEPLAY CRT"
 MONITOR_VENDOR = "TUB"
 BLOCK = 128
-MAX_BLOCKS = 16
+MAX_BLOCKS = 16  # nvidia-drm takes no more.
 BASE_MODES = 2
 DTD = 18
 # A 4:3 tube, in millimetres.
@@ -119,7 +119,7 @@ def _base_block(modes: Sequence[CrtMode], everything: Sequence[CrtMode], extensi
 # The base block offers RGB only, so the driver cannot choose YCbCr, which is
 # always limited. With the capability block the driver also labels the signal
 # as full range. Without it the label says "default", which leaves the choice
-# to the receiver. See docs/design.md, "RGB range".
+# to the receiver. See nvChooseColorRangeEvo() in NVIDIA's open kernel modules.
 _AUDIO = bytes([0x23, 0x09, 0x07, 0x07])
 _SPEAKERS = bytes([0x83, 0x01, 0x00, 0x00])
 _HDMI = bytes([0x65, 0x03, 0x0C, 0x00, 0x10, 0x00])

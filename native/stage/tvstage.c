@@ -1342,6 +1342,7 @@ static void start_game(char **command)
    if (!game)
    {
       setpgid(0, 0);
+      /* For this program only: what it started lives on when the stage is killed. */
       prctl(PR_SET_PDEATHSIG, SIGKILL);
       if (getppid() != parent)
          _exit(1);
@@ -1382,6 +1383,7 @@ static void start_game(char **command)
    news("the game is process %d", (int)game);
 }
 
+/* What the player presses meanwhile reaches the game when it goes on. */
 static void pause_game(bool wanted)
 {
    if (game > 0 && paused != wanted)

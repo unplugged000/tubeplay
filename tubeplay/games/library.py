@@ -73,6 +73,7 @@ class Game:
 
 # RetroArch changes a game as it loads it, with a patch file beside it that has
 # the game's name and one of these endings: a translation, or a hack.
+# The arcade and disc cores read their own files, so there it does not.
 PATCHES = (".ips", ".bps", ".ups", ".xdelta")
 
 
@@ -288,7 +289,7 @@ class Library:
         return self.root / "saves" / system.folder
 
     def states(self, system: System) -> Path:
-        """tubeplay's own save states, in a folder of their own beside the saves."""
+        """tubeplay's own save states, apart from the saves: a core's update can end them."""
         return self.saves(system) / system.emulator / "tubeplay"
 
     def missing_bios(self, system: System) -> str | None:

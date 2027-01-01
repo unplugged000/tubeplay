@@ -581,6 +581,10 @@ def test_retroarch_config_and_profiles_for_overlay(tmp_path: Path) -> None:
     assert cfg["quick_menu_show_close_content"] == "false"
     assert cfg["state_slot"] == "0"
     assert cfg["savestate_auto_index"] == "false"
+    # Otherwise frames come late: half of the buffer must hold the longest burst of sound
+    # of a Nintendo 64 game, and PipeWire must empty it in steps far below a frame.
+    samples, rate = map(int, retroarch._ENVIRONMENT["PIPEWIRE_LATENCY"].split("/"))
+    assert int(cfg["audio_latency"]) / 2 > 33.5 and samples / rate < 1 / 120
 
     controllers.write_profiles(
         tmp_path, [(XPAD, controllers.from_sdl(XPAD_SDL, XPAD))], menu_toggle=False

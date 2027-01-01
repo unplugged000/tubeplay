@@ -393,7 +393,7 @@ def picture_for(
     scaler = Scaler.BOX if unscaled else chosen.handheld_scaler
     if scaler is Scaler.FSR:
         # FSR resamples game pixels directly to TV height, so there are no raw
-        # game pixels left for an analog filter (ADR 0006).
+        # game pixels left for an analog filter.
         analog = Filter.OFF
     return replace(picture, sharp=chosen.sharp, filter=analog, scaler=scaler)
 

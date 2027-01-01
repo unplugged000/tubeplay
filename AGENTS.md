@@ -5,7 +5,9 @@ the rules for testing on a real TV.
 [README.md](README.md) and [docs/games.md](docs/games.md) are for players: keep how
 tubeplay works inside out of them.
 
-- Why a part works as it does: [docs/design.md](docs/design.md) and [docs/adr](docs/adr).
+- Where a part is explained: [docs/design.md](docs/design.md). Decisions: [docs/adr](docs/adr).
+- Before writing a fact into a document:
+  [Where a fact goes](docs/development.md#where-a-fact-goes).
 - Before changing a refresh rate, a CRT mode, the sound settings or
   `native/display/tvlease.c`, or when a game stutters: [docs/timing.md](docs/timing.md).
 - Before changing how two programs talk or share a file, such as

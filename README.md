@@ -140,7 +140,8 @@ the signal check printed, and the names of the dongle, the adapter and the TV.
 3. Press **Start**, and choose a game on the TV with the controller. The first time you play
    a system, the PC needs an internet connection, because tubeplay downloads the emulator.
 4. In a game, press Home, or Select and Start together, for the in-game menu. It has save
-   states, the game's options and the way back to the list.
+   states, the game's options and the way back to the list. Steam can react to Home, too,
+   while it runs.
 
 [docs/games.md](docs/games.md) explains more about translations and hacks, cheats, recomps
 and ports.

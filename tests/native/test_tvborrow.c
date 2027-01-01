@@ -1,6 +1,6 @@
 /* Tests for native/display/tvborrow.c: dithering restore, DRM lease acquisition,
- * and mutter #5299 teardown ordering (normal vs VT-switch vs revoked). For every other
- * order of events, see test_tvborrow_orders.c.
+ * and mutter #5299 teardown ordering (normal, revoked, and GNOME gone). For the text
+ * console and every other order, see test_tvborrow_orders.c.
  *
  * Includes the program's source with small stand-ins for DRM ioctl, Wayland
  * lease calls, poll, close, and the monotonic clock. Built with ASan + UBSan
@@ -107,22 +107,12 @@ static void fake_connector_destroy(struct wp_drm_lease_connector_v1 *c);
 
 #define FAKE_LEASE_FD 420
 
-enum event_kind
-{
-   EV_RESTORE_DITHER = 1,
-   EV_DESTROY_LEASE,
-   EV_SETTLE,
-   EV_CLOSE_FD,
-   EV_DISCONNECT,
-};
+static char trace[128]; /* What tvborrow did, in order. */
 
-static enum event_kind trace[32];
-static int trace_count;
-
-static void record(enum event_kind ev)
+static void record(const char *what)
 {
-   if (trace_count < (int)(sizeof(trace) / sizeof(trace[0])))
-      trace[trace_count++] = ev;
+   CHECK(strlen(trace) + strlen(what) < sizeof(trace));
+   strcat(trace, what);
 }
 
 static int64_t fake_now_ms;
@@ -132,11 +122,6 @@ static int dither_changes;
 
 /* Control flags for simulated GNOME / DRM lease behavior. */
 static bool connect_ok;
-static int away_polls;             /* How many LIST_LESSEES ioctls return EACCES. */
-static bool send_offered_again;    /* Deliver a fresh connector after GNOME returns. */
-static bool offered_again_sent;
-static bool send_over_on_close;    /* Deliver finished via Wayland after lease_fd closes. */
-static bool pending_over_event;
 static bool settle_ok;             /* Whether GNOME answers wl_display_sync. */
 static bool hear_fails;            /* Simulate Wayland disconnect during hear(). */
 static int roundtrip_step;
@@ -146,7 +131,6 @@ static struct wp_drm_lease_connector_v1 *requested_connector;
 static int fake_display_obj, fake_registry_obj, fake_device_obj;
 static int fake_request_obj, fake_lease_obj, fake_callback_obj;
 static int fake_conn_objs[MAX_OFFERS + 4];
-static int fake_reoffer_conn_obj;
 
 static const struct wl_callback_listener *pending_cb_listener;
 static void *pending_cb_data;
@@ -176,17 +160,12 @@ static void reset_state(void)
    dithering = 0;
    dithering_before = 0;
 
-   trace_count = 0;
+   trace[0] = '\0';
    fake_now_ms = 1000;
    can_dither = true;
    dither_mode = 0;
    dither_changes = 0;
    connect_ok = true;
-   away_polls = 0;
-   send_offered_again = false;
-   offered_again_sent = false;
-   send_over_on_close = false;
-   pending_over_event = false;
    settle_ok = true;
    hear_fails = false;
    roundtrip_step = 0;
@@ -239,16 +218,6 @@ static int fake_clock(clockid_t clock, struct timespec *at)
 static int fake_ioctl(int fd, unsigned long request, void *argument)
 {
    (void)fd;
-   if (request == DRM_IOCTL_MODE_LIST_LESSEES)
-   {
-      if (away_polls > 0)
-      {
-         away_polls--;
-         errno = EACCES;
-         return -1;
-      }
-      return 0;
-   }
    if (request == DRM_IOCTL_MODE_OBJ_GETPROPERTIES)
    {
       struct drm_mode_obj_get_properties *list = argument;
@@ -273,7 +242,7 @@ static int fake_ioctl(int fd, unsigned long request, void *argument)
       CHECK(set->prop_id == 3);
       dither_mode = set->value;
       dither_changes++;
-      record(EV_RESTORE_DITHER);
+      record("dither ");
       return 0;
    }
    return 0;
@@ -283,9 +252,7 @@ static int fake_close(int fd)
 {
    if (fd == FAKE_LEASE_FD)
    {
-      record(EV_CLOSE_FD);
-      if (send_over_on_close)
-         pending_over_event = true;
+      record("close ");
       return 0;
    }
    return close(fd);
@@ -309,7 +276,7 @@ static struct wl_display *fake_connect(const char *name)
 static void fake_disconnect(struct wl_display *d)
 {
    (void)d;
-   record(EV_DISCONNECT);
+   record("disconnect ");
 }
 
 static struct wl_registry *fake_get_registry(struct wl_display *d)
@@ -386,18 +353,6 @@ static int fake_dispatch_pending(struct wl_display *d)
    (void)d;
    if (hear_fails)
       return -1;
-   /* Deliver GNOME's real Wayland callbacks during hear(). */
-   if (away_polls == 0 && send_offered_again && !offered_again_sent && dev_listener)
-   {
-      offered_again_sent = true;
-      dev_listener->connector(NULL, (struct wp_drm_lease_device_v1 *)&fake_device_obj,
-                              (struct wp_drm_lease_connector_v1 *)&fake_reoffer_conn_obj);
-   }
-   if (pending_over_event && ls_listener)
-   {
-      pending_over_event = false;
-      ls_listener->finished(NULL, (struct wp_drm_lease_v1 *)&fake_lease_obj);
-   }
    if (pending_cb_listener && settle_ok)
    {
       const struct wl_callback_listener *cb = pending_cb_listener;
@@ -412,7 +367,7 @@ static int fake_dispatch_pending(struct wl_display *d)
 static struct wl_callback *fake_sync(struct wl_display *d)
 {
    (void)d;
-   record(EV_SETTLE);
+   record("settle ");
    return (struct wl_callback *)&fake_callback_obj;
 }
 
@@ -465,7 +420,7 @@ static int fake_lease_add_listener(struct wp_drm_lease_v1 *l,
 static void fake_lease_destroy(struct wp_drm_lease_v1 *l)
 {
    (void)l;
-   record(EV_DESTROY_LEASE);
+   record("destroy ");
 }
 
 static int fake_connector_add_listener(struct wp_drm_lease_connector_v1 *c,
@@ -517,91 +472,36 @@ static void test_dithering_restore(void)
    CHECK(dither_changes == 0);
 }
 
-/* Normal teardown (mutter #5299): destroy lease and settle BEFORE closing lease_fd. */
-static void test_give_back_normal_destroys_and_settles_before_close(void)
+/* Give the TV back, and compare what tvborrow did, in order, and what it reported.
+ * test_tvborrow_orders.c has the orders in which GNOME and the player act. */
+static void check_give_back(const char *wanted, const char *reported)
+{
+   give_back();
+   CHECK(!strcmp(trace, wanted));
+   char out[64];
+   read_status_file(out, sizeof(out));
+   CHECK(!strcmp(out, reported));
+}
+
+static void test_give_back(void)
 {
    reset_state();
    borrow_default_tv();
-
-   give_back();
-
-   CHECK(trace_count == 5);
-   CHECK(trace[0] == EV_RESTORE_DITHER);
-   CHECK(trace[1] == EV_DESTROY_LEASE);
-   CHECK(trace[2] == EV_SETTLE);
-   CHECK(trace[3] == EV_CLOSE_FD);
-   CHECK(trace[4] == EV_DISCONNECT);
+   check_give_back("dither destroy settle close disconnect ", "returned\n");
    CHECK(dither_mode == 0);
-   char out[64];
-   read_status_file(out, sizeof(out));
-   CHECK(!strcmp(out, "returned\n"));
-}
 
-/* VT-switch teardown: wait for GNOME to return and re-offer via on_connector(),
- * close lease_fd FIRST, wait for on_over() via Wayland, then destroy/settle so
- * GNOME never sees a second failed revoke (mutter #5299). */
-static void test_give_back_after_vt_switch_closes_fd_first(void)
-{
-   reset_state();
-   borrow_default_tv();
-   away_polls = 3;
-   send_offered_again = true;
-   send_over_on_close = true;
-
-   give_back();
-
-   CHECK(was_away && offered_again && lease_over);
-   CHECK(trace_count == 5);
-   CHECK(trace[0] == EV_RESTORE_DITHER);
-   CHECK(trace[1] == EV_CLOSE_FD);
-   CHECK(trace[2] == EV_DESTROY_LEASE);
-   CHECK(trace[3] == EV_SETTLE);
-   CHECK(trace[4] == EV_DISCONNECT);
-   char out[64];
-   read_status_file(out, sizeof(out));
-   CHECK(!strcmp(out, "returned\n"));
-}
-
-/* When GNOME already revoked the lease during the game, skip dithering restore
- * and still destroy/settle/close cleanly. */
-static void test_give_back_already_revoked_skips_dithering(void)
-{
+   /* GNOME has ended the loan during the game: nobody may touch the TV any more. */
    reset_state();
    borrow_default_tv();
    ls_listener->finished(NULL, (struct wp_drm_lease_v1 *)&fake_lease_obj);
+   check_give_back("destroy settle close disconnect ", "returned\n");
 
-   give_back();
-
-   CHECK(dither_changes == 0);
-   CHECK(trace_count == 4);
-   CHECK(trace[0] == EV_DESTROY_LEASE);
-   CHECK(trace[1] == EV_SETTLE);
-   CHECK(trace[2] == EV_CLOSE_FD);
-   CHECK(trace[3] == EV_DISCONNECT);
-   char out[64];
-   read_status_file(out, sizeof(out));
-   CHECK(!strcmp(out, "returned\n"));
-}
-
-/* If GNOME disconnects before answering sync, still close fd and do not report "returned". */
-static void test_give_back_unconfirmed_settle_still_closes_fd(void)
-{
+   /* GNOME goes away before it answers. */
    reset_state();
    borrow_default_tv();
    settle_ok = false;
    hear_fails = true;
-
-   give_back();
-
-   CHECK(trace_count == 5);
-   CHECK(trace[0] == EV_RESTORE_DITHER);
-   CHECK(trace[1] == EV_DESTROY_LEASE);
-   CHECK(trace[2] == EV_SETTLE);
-   CHECK(trace[3] == EV_CLOSE_FD);
-   CHECK(trace[4] == EV_DISCONNECT);
-   char out[64];
-   read_status_file(out, sizeof(out));
-   CHECK(out[0] == '\0');
+   check_give_back("dither destroy settle close disconnect ", "");
 }
 
 /* borrow_tv skips withdrawn offers, handles refusal/missing desktop/no offers, and bounds MAX_OFFERS. */
@@ -667,10 +567,7 @@ int main(void)
    setenv("TUBEPLAY_LEASE_STATUS", status_path, 1);
 
    test_dithering_restore();
-   test_give_back_normal_destroys_and_settles_before_close();
-   test_give_back_after_vt_switch_closes_fd_first();
-   test_give_back_already_revoked_skips_dithering();
-   test_give_back_unconfirmed_settle_still_closes_fd();
+   test_give_back();
    test_borrow_tv_offer_selection_and_limits();
 
    unlink(status_path);

@@ -1,7 +1,7 @@
 # Development
 
-The commands, the code map and the tests. For why a part works as it does, see
-[design.md](design.md) and [adr](adr).
+The commands, the code map and the tests. [design.md](design.md) says where a part is
+explained, and [adr](adr) has the decisions.
 
 ## Commands
 
@@ -18,9 +18,7 @@ The commands, the code map and the tests. For why a part works as it does, see
 
 `tubeplay/` has one folder for each part. A part imports only from itself and from the rows
 below its own, and `crt`, `input` and `games` do not import each other.
-`tests/test_layers.py` enforces those boundaries along with cross-language contracts
-(helper stdlib isolation, 15 kHz limits, lease shutdown timeouts, overlay shared-memory
-ABI, shader parameters, and `docs/games.md` sync).
+`tests/test_layers.py` checks that.
 
 | Part | What it is | Files |
 | --- | --- | --- |
@@ -58,29 +56,31 @@ on modified hotspot files listed under `[tool.mutmut].only_mutate` in
 prints a reminder whenever those files change.
 `make` builds the native parts.
 
-Six kinds of test look for what types and linters cannot see:
+These look for what types and linters cannot see:
 
-- `tests/test_layers.py` enforces module layer boundaries, canonical UI background
-  tasks, root helper stdlib isolation, and cross-language constant/ABI contracts.
-- `tests/test_properties.py` runs deterministic Hypothesis property and stateful
-  checks on CRT safety, scaling/filter invariants, and pure UI/option state machines.
-- `tests/test_faults.py` runs a whole session again and again, and lets one step
-  fail each time: the helper, GNOME, the sound, the disk, the game, Stop, a
-  signal, the TV's cable. The TV must end switched off, with no game running. A
-  new call to another program or to GNOME needs a stand-in in `tests/world.py`.
-- `tests/test_window.py` runs the real PC app on a display that nobody
-  sees. A slow call on the window's thread or an error in a callback fails it.
-- `tests/native/test_tvborrow_orders.c` and `tests/test_settings_orders.py` try every
-  order of events between programs, on the real code: the end of a loan of the TV, and
-  the two writers of `settings.json`. A failure prints the order that caused it.
-- `tests/native/` tests the C code with ASan/UBSan in `make check`: `test_tvlease.c`
-  (mode selection, frame timing, and randomized steady/stress traces), `test_tvframes.c`
-  (recomp frame sharing), `test_tvoverlay.c` (in-game menu overlay and screenshot
-  capture), `test_tvborrow.c` (dithering restore, lease acquisition, and mutter #5299
-  teardown ordering), `test_coreoptions.c` (option precedence, wildcard families, cheat
-  length limits, 60-frame disc swaps, and fast-forward), `test_tvwindow.c` (Wayland
-  varargs parsing, fullscreen lock, and presentation feedback logging), and `test_tvstage.c`
-  (area parsing, frame hashing, overlay header state, and `SCM_RIGHTS` socket passing).
+| Test | What it does |
+| --- | --- |
+| `tests/test_layers.py` | Compares files that must agree: imports between the parts, constants that C and Python share, references in the docs |
+| `tests/test_properties.py` | Tries random values and orders of buttons |
+| `tests/test_faults.py` | Lets each step of a session fail once. The TV must end switched off. A new call to another program or to GNOME needs a stand-in in `tests/world.py` |
+| `tests/test_window.py` | Runs the real PC app on a display that nobody sees |
+| `tests/native/test_tvborrow_orders.c`, `tests/test_settings_orders.py` | Try every order of events between two programs |
+| `tests/native/` | Runs the C code with ASan and UBSan |
+
+### Where a fact goes
+
+A fact that is written down twice drifts apart, and prose does not fail. So:
+
+- **What the code does** is in the code. Do not describe it again.
+- **What must stay true** is a test, or a check whose message says why.
+- **What does not work, and could** is a known limit: a test of what we would like, marked
+  `xfail`, with what to do about it as its reason. `./check` lists them, and fails
+  when one is gone. Say `raises=AssertionError`, so that nothing else passes for the limit.
+- **Why the code is as it is**, a measured number, or how a program outside tubeplay
+  behaves, is a short comment beside the line that depends on it.
+- **A decision that is hard to take back** is a record in [adr](adr): what, why, and what
+  was turned down.
+- **What a player needs** is in the README and [games.md](games.md).
 
 ### When programs depend on each other
 
@@ -225,7 +225,7 @@ off, the desktop can send the CRT a signal it is not built for.
 ## Frame rate and frame pacing
 
 `tools/pace_check.py` measures both in real games, on the real TV or on a software clock.
-[timing.md](timing.md) says how to read its report.
+[timing.md](timing.md) has the rules for a measurement.
 
 ## The arcade database
 

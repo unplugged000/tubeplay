@@ -60,7 +60,7 @@ def test_detailed_timing_packs_all_high_bits_and_refuses_overflow() -> None:
 
 
 def test_the_edid_leaves_the_driver_full_range_rgb() -> None:
-    """The dongle's converter expects it. See docs/design.md, "RGB range"."""
+    """The dongle's converter expects it. See _DATA_BLOCKS in edid.py."""
     edid = build_edid(MODES[:4])
     assert edid[24] & 0x18 == 0  # The base block offers RGB only.
     extension = edid[BLOCK : 2 * BLOCK]

@@ -23,7 +23,7 @@ from tubeplay.input import controllers, evdev
 from tubeplay.play.retroarch import Launch
 from tubeplay.play.session import Session, SessionError
 
-TARGET_MS = 16.7
+TARGET_MS = 16.7  # The least is about 8: a press waits half a frame on average.
 PRESSES = 60
 SETTLE_FRAMES = 150  # Before the first press.
 VARIANTS = (("directly on the TV", True), ("through the desktop", False))

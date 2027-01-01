@@ -439,6 +439,7 @@ def test_a_relaunched_game_starts_again_unless_it_failed(
         monkeypatch.setattr(app, "_wait_for_game", wait_for_game)
         monkeypatch.setattr(tv, "report", lambda state, **_: told.append(state))
         app.play(Game(BY_FOLDER["nintendo_snes"], Path("Game.sfc"), "Game"))
+        assert len(app.browser.lists.recents) == (app.browser.message is None)
         return len(launched), told, app.browser.message
 
     start = "starting game"

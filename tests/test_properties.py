@@ -316,7 +316,7 @@ def test_picture_for_enforces_scaling_and_filter_invariants(
             assert picture.lines > 0
 
         # Never combine analog filter with native higher-resolution cores, core cable filters,
-        # or Edge-adaptive FSR (ADR 0006).
+        # or Edge-adaptive FSR.
         assert not (picture.filter is not Filter.OFF and picture.scaler is Scaler.FSR)
         filter_blocked = (
             bool(system.native_width)

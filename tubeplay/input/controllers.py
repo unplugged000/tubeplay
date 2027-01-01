@@ -328,7 +328,7 @@ CHANGEABLE = (
 
 
 def remap_lines(changes: Mapping[str, str], players: int = 4) -> dict[str, str]:
-    """Return RetroArch's remap file for one system's changes."""
+    """Return RetroArch's remap file for one system's changes. It reads that only at a start."""
     lines = {}
     for role, target in changes.items():
         if role in CHANGEABLE and target in TARGETS:

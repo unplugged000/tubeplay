@@ -10,7 +10,8 @@ GNOME. Only RetroArch and the administrator helper have a stand-in. The machine'
 second output has a TV's EDID. A mouse moves all the time, because GNOME also
 uses the graphics card for the pointer.
 
-With --before, the game borrows the TV itself and just exits.
+With --before, the game borrows the TV itself and just exits. GNOME 50.1 then crashes
+at the first game with --event-delay 0.02. Suspending during a game is not tested.
 """
 
 import argparse

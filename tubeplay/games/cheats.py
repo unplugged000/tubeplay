@@ -39,7 +39,7 @@ MAX_CODE = 8192
 #                     time: it writes the next one behind its table
 #   mupen64plus_next  has room for 256 numbers in a code, and does not count them
 #   mgba              reads a code through a small window, at any length
-# The database has codes beyond each of these. A core that is not named here
+# The database has codes beyond each of these, 51 of its 564,102. A core that is not named here
 # gets short codes only. A code that would be cut is another code: it stays out.
 SHORT_CODE = 255
 _ANY_LENGTH = frozenset({"mgba", "mupen64plus_next"})

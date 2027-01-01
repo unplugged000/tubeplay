@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import io
 import tracemalloc
@@ -52,12 +53,20 @@ def test_a_changed_file_is_refused(tmp_path: Path, server: dict[str, bytes]) -> 
 
 
 @pytest.mark.xfail(
+    raises=AssertionError,
     reason="The message sends the player to the settings, and none of them updates a core. To "
-    "do: a button in the PC app that calls Cores.install() with update=True."
+    "do: a button in the PC app that calls Cores.install() with update=True.",
 )
 def test_the_player_can_take_a_core_that_changed_on_the_server() -> None:
     package = Path(cores.__file__).parent.parent
-    assert any("update=True" in path.read_text() for path in package.rglob("*.py"))
+    calls = [
+        node
+        for path in package.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "install"
+    ]
+    assert calls
+    assert any(keyword.arg == "update" for call in calls for keyword in call.keywords)
 
 
 def test_damaged_downloads(tmp_path: Path, server: dict[str, bytes]) -> None:

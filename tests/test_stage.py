@@ -218,12 +218,13 @@ def test_a_slow_game_says_how_to_leave(start: Start) -> None:
 
 
 @pytest.mark.xfail(
+    raises=AssertionError,
     reason="The World Is Not Enough compiles for tens of seconds at its first start, and the "
-    "TV can say that something may be wrong. To do: a longer SLOW_SECONDS for a first start."
+    "TV can say that something may be wrong. To do: a longer SLOW_SECONDS for a first start.",
 )
 def test_a_long_first_start_does_not_look_like_a_fault(start: Start) -> None:
     game = start(replace(recomp_for(b""), made="made.bin"))
-    later(game, stage.SLOW_SECONDS + 1)
+    later(game, 60)
     assert game.curtain() == stage.FIRST_START
 
 
@@ -427,8 +428,9 @@ def test_a_state_is_the_games_quick_save(start: Start, out: Path, tmp_path: Path
 
 
 @pytest.mark.xfail(
+    raises=AssertionError,
     reason="The first state removes a quick save that the player made in the game's window on "
-    "the PC. To do: put it aside in save_state(), and back afterwards."
+    "the PC, and so does a loaded one. To do: put it aside, and back afterwards.",
 )
 def test_the_players_own_quick_save_survives(start: Start, tmp_path: Path) -> None:
     game = start(replace(recomp_for(b""), quick_save=QUICK))

@@ -1,7 +1,12 @@
 """Which core options tubeplay fixes, and which ones the player can change.
 
-docs/core-options.md explains each choice. `tools/options_check.py` compares
-these lists with the installed cores.
+The names are the cores' own, so that advice on the web fits the menu.
+`tools/options_check.py` lists what a core has, and compares these lists with the
+installed cores. `tools/core_check.py` tries every value in a game.
+
+Left out: single sound channels, tools for developers, speed hacks and threads (they
+break some games), light guns, aspect ratios (tubeplay sets the shape), and the
+Nintendo 64 options that ParaLLEl-RDP ignores.
 """
 
 from collections.abc import Mapping
@@ -38,7 +43,8 @@ class Option:
     # controller types, and the key is a name of our own.
     controller: bool = False
     # Imitates a video cable. The default has to be the value for "off". With any
-    # other value, tubeplay's own analog filter is off.
+    # other value, tubeplay's own analog filter is off. `pce_palette`, the "composite"
+    # and "ntsc" values of `fceumm_palette`, and `fceumm_sndlowpass` only sound like it.
     cable: bool = False
 
 
@@ -51,21 +57,23 @@ NES = {
     "fceumm_overscan_v_bottom": "0",
     "fceumm_overscan_h_left": "0",
     "fceumm_overscan_h_right": "0",
-    "fceumm_region": "Auto",
+    "fceumm_region": "Auto",  # The others change the rate to 50 Hz.
 }
 SNES = {
     # 224 or 239 lines, as the game asks. The default cuts the second to 224.
     "snes9x_overscan": "auto",
-    "snes9x_mode7_hires": "disabled",
+    "snes9x_mode7_hires": "disabled",  # An upscaler. Some values double the lines.
 }
 _SEGA = {
+    # Borders make the game smaller. Without the left one, the rest is stretched.
     "genesis_plus_gx_overscan": "disabled",
     "genesis_plus_gx_left_border": "disabled",
     "genesis_plus_gx_vdp_mode": "auto",
     "genesis_plus_gx_frameskip": "disabled",
 }
 MASTER_SYSTEM = _SEGA
-# Both fields of a 448-line picture in every frame, for the line blend.
+# Both fields of a 448-line picture in every frame, for the line blend. With "single
+# field" the picture shakes, although the core's own description says the opposite.
 MEGA_DRIVE = _SEGA | {"genesis_plus_gx_render": "double field"}
 SEGA_CD = MEGA_DRIVE | {
     # The core's default save files.
@@ -131,12 +139,12 @@ N64 = {
     # Many games draw 30 pictures a second. With "False" the core shows nothing in
     # the frames between, and RetroArch waits for the TV only when it gets a
     # picture. The sound alone then sets the pace, and pictures stay on the TV for
-    # one to three refreshes instead of two.
+    # one to three refreshes instead of two: 16% to 23% of Banjo-Kazooie's, and not 1%.
     "mupen64plus-FrameDuping": "True",
     "mupen64plus-Framerate": "Original",
 }
 ARCADE = {
-    # The original screen orientation and speed.
+    # The original screen orientation and speed. Neo-Geo runs at 59.18 Hz.
     "fbneo-vertical-mode": "disabled",
     "fbneo-force-60hz": "disabled",
     "fbneo-frameskip-type": "disabled",
@@ -168,7 +176,7 @@ MAME = {
 NEO_GEO_CD = {
     # One save file for all games.
     "neocd_per_content_saves": "Off",
-    "neocd_overscan_h": "8",
+    "neocd_overscan_h": "8",  # 304 pixels, as Neo-Geo games have in FBNeo.
     # The core's own default. In the form that native/libretro/coreoptions.c asks for, this
     # core alone names another one first.
     "neocd_cdspeedhack": "Off",
@@ -181,7 +189,7 @@ PLAYSTATION = {
     "swanstation_GPU_WidescreenHack": "false",
     "swanstation_Display_AspectRatio": "4:3",
     "swanstation_Display_ShowOSDMessages": "false",
-    # Standard libretro .srm save file in saves/sony_psx, shared across discs of an M3U.
+    # Standard libretro .srm file of 128 KB in saves/sony_psx, shared across discs of an M3U.
     "swanstation_MemoryCards_Card1Type": "Libretro",
     "swanstation_MemoryCards_UsePlaylistTitle": "true",
     "swanstation_Main_ApplyGameSettings": "true",
@@ -201,6 +209,7 @@ def _ntsc_filter(
     values |= {"rf": "RF"} if rf else {}
     values |= {"monochrome": "Monochrome"}
     info = "The softness and colors of the original cable."
+    # `restart`: not for the Super Nintendo core, which announces no larger picture.
     return Option(key, label, "disabled", values, info, restart=restart, cable=True)
 
 
@@ -272,7 +281,7 @@ SNES_OFFERED = (
         "Hi-Res Blending",
         # Not the core's default. A TV's own softness joins the thin stripes that
         # some games draw for a see-through effect, and a sharp RGB picture
-        # does not. docs/core-options.md has the games.
+        # does not. It also softens text in the 512-pixel mode.
         "merge",
         {"disabled": "Off", "merge": "Merge", "blur": "Blur"},
         "Blends striped transparency.",
@@ -329,6 +338,7 @@ MEGA_DRIVE_OFFERED = (
             "nuked (ym2612)": "Nuked (YM2612)",
             "nuked (ym3438)": "Nuked (YM3438)",
         },
+        # The nuked ones are exact, and take 2 ms a frame instead of 0.8.
         "YM2612: Model 1. YM3438: Model 2.",
     ),
     Option(
@@ -422,6 +432,7 @@ GAME_BOY_OFFERED = (
     Option(
         "mgba_gb_model",
         "Game Boy Model",
+        # With "Autodetect", some games take the Super Game Boy's rate without its frame.
         "Game Boy",
         {
             "Game Boy": "Game Boy",
@@ -435,6 +446,7 @@ GAME_BOY_OFFERED = (
             "Super Game Boy": {"mgba_sgb_borders": "ON"},
             "Game Boy Color": {"mgba_sgb_borders": "OFF"},
         },
+        # No mode fits 61.17 Hz: the closest has 60.58, and the game runs 1% slower.
         rates={"Game Boy": 59.7275, "Super Game Boy": 61.1679, "Game Boy Color": 59.7275},
         for_tv=("Super Game Boy",),
     ),
@@ -479,6 +491,9 @@ GAME_BOY_ADVANCE_OFFERED = (
 _RDP = "mupen64plus-parallel-rdp-"
 N64_OFFERED = (
     Option(
+        # 4x gives one column per dot of the TV, and costs hardly more time than 1x. 8x
+        # looks almost the same, takes three times the memory of the graphics card, and
+        # missed 31 of 777 refreshes in Vigilante 8. Slower frames also cost input lag.
         f"{_RDP}upscaling",
         "Upscaling factor",
         "4x",
@@ -488,7 +503,8 @@ N64_OFFERED = (
     ),
     Option(
         # Off: the emulator does not wait for the graphics card. Some games read the
-        # finished picture back, and then get an old one.
+        # finished picture back, and then get an old one. Perfect Dark's slowest frame
+        # took 15 ms instead of 111.
         f"{_RDP}synchronous",
         "Synchronous RDP",
         "True",
@@ -512,7 +528,8 @@ N64_OFFERED = (
     ),
     Option(
         # Lines off the top and the bottom, and a third more pixels off the left and
-        # the right. The rest is stretched to the full width, and keeps its lines.
+        # the right. The rest is stretched to the full width, and keeps its lines. For
+        # single games: Banjo-Kazooie draws only 89% of the width.
         f"{_RDP}overscan",
         "Crop overscan",
         "0",
@@ -556,7 +573,8 @@ GOPHER64_OFFERED = (
     replace(_N64["mupen64plus-astick-deadzone"], key="gopher64-astick-deadzone"),
 )
 # The switches inside an arcade machine. There are over a hundred kinds, and some
-# would start a test menu or turn the picture. These are the common harmless ones.
+# would start a test menu, freeze the game or turn the picture. These are the common
+# harmless ones. The core names a game's switches only while it loads that game.
 _SWITCHES = tuple(
     Option("fbneo-dipswitch-*", name, "", restart=True)
     for name in (

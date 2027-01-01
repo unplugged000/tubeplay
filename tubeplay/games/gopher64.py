@@ -1,9 +1,9 @@
 """gopher64, the second emulator for Nintendo 64 games.
 
-It is slower than the RetroArch core and closer to the console, which homebrew made
-with newer tools needs. It is a program for the PC and no core, so it runs on the stage
-as a recomp does, and this is its adapter. What differs from one start to the next, the
-player's options and controllers, goes into its settings file.
+It is slower than the RetroArch core and closer to the console. Some homebrew made with
+newer compilers needs that: the core's dynarec gives up on it, and its interpreters take
+too long. It is a program for the PC and no core, so it runs on the stage as a recomp does,
+and this is its adapter. The player's options and controllers go into its settings file.
 
 Read in its source at version 1.2.8:
 

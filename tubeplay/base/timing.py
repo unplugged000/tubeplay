@@ -127,6 +127,7 @@ class CrtMode:
 def progressive_lines(lines: int) -> int:
     """Return the TV lines a game needs: 480-line games are blended to half.
 
+    NVIDIA's driver sends no interlaced mode, so 480i is no choice. See ADR 0002.
     A core that renders in a higher resolution can report 960 lines or more.
     """
     while lines > 300:

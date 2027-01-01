@@ -2,6 +2,7 @@
 
 import ast
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -288,6 +289,47 @@ def test_crt_shader_parameters_match_python(tmp_path: Path) -> None:
     assert timing.progressive_lines(tall) == tall and timing.progressive_lines(tall + 1) < tall, (
         f"crt.slang TALL={tall} disagrees with timing.progressive_lines() line-blending threshold."
     )
+
+
+# A file of this project, and not the end of an address. The name of a heading can follow:
+# docs/timing.md, "Timing".
+_PATH = re.compile(
+    r"(?<![\w/.~-])((?:tubeplay|native|tests|tools|docs)/[\w./-]+\.[a-z]+\b)(?:, \"([^\"\n]+)\")?"
+)
+_LINK = re.compile(r"\]\((?!\w+:)([^)#\s]*)(?:#([^)\s]+))?\)")
+
+
+def _anchor(title: str) -> str:
+    return re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-")
+
+
+def test_docs_and_comments_point_at_things_that_exist() -> None:
+    listing = ["git", "ls-files", "--cached", "--others", "--exclude-standard"]
+    listed = subprocess.run(listing, cwd=ROOT, capture_output=True, text=True, check=True)
+    kinds = {".md", ".py", ".c", ".h", ".slang", ".frag"}
+    paths = [ROOT / name for name in listed.stdout.splitlines() if Path(name).suffix in kinds]
+    texts = {path: path.read_text(errors="replace") for path in paths if path.is_file()}
+    code = "\n".join(text for path, text in texts.items() if path.suffix != ".md")
+    functions = set(re.findall(r"\b(\w+)\(", code))
+    records = ROOT / "docs/adr"
+    wrong = []
+    for path, text in texts.items():
+        targets = {(ROOT / target, _anchor(title)) for target, title in _PATH.findall(text)}
+        for number in re.findall(r"(?:\bADR |\bdocs/adr/)(\d{4})\b", text):
+            targets.add((next(records.glob(f"{number}-*"), records / number), ""))
+        if path.suffix == ".md":
+            links = _LINK.findall(text)
+            targets |= {(path.parent / link if link else path, anchor) for link, anchor in links}
+            if path.parent != records:  # Those also name functions of other programs.
+                named = set(re.findall(r"`(?:\w+\.)*(\w+)\(\)`", text))
+                wrong += [f"{path.name}: {function}()" for function in named - functions]
+        for target, anchor in targets:
+            known = target.exists()
+            if known and anchor and target.suffix == ".md":
+                known = anchor in map(_anchor, re.findall(r"^#+ (.+)$", target.read_text(), re.M))
+            if not known:
+                wrong.append(f"{path.name}: {target.name} {anchor}")
+    assert not wrong, "These point at nothing:\n" + "\n".join(sorted(wrong))
 
 
 def test_games_doc_lists_all_systems_and_recomp_folders() -> None:

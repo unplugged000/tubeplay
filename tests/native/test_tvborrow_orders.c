@@ -1,10 +1,9 @@
 /* Every order of events at the end of a loan, tried on the real tvborrow.c.
  *
- * test_tvborrow.c plays the orders that somebody thought of. This plays all of
- * them: wherever tvborrow calls the system, everything that can happen meanwhile
- * happens in one run or another. When GNOME would
- * abort, it prints the order. A run ends early where an earlier one has been in the
- * same situation.
+ * test_tvborrow.c plays the orders that somebody thought of. This plays all but the
+ * known limits below: wherever tvborrow calls the system, everything that can happen
+ * meanwhile happens in one run or another. When GNOME would abort, it prints the order.
+ * A run ends early where an earlier one has been in the same situation.
  *
  * GNOME's part follows mutter 50.1: meta-drm-lease.c, meta-wayland-drm-lease.c and
  * meta-kms-impl-device.c. tools/vm/lease_check.py tries the same with the real one.
@@ -480,7 +479,7 @@ static int try_every_order(enum limit limit)
 
 int main(void)
 {
-   printf("tvborrow: GNOME survives all %d orders of events\n", try_every_order(NONE));
+   printf("tvborrow: GNOME survives %d orders of events, all but the known limits\n", try_every_order(NONE));
    for (enum limit limit = NONE + 1; limit < LIMITS; limit++)
    {
       if (try_every_order(limit))
@@ -489,7 +488,7 @@ int main(void)
                  "Good: delete that limit from %s.\n", limits[limit], __FILE__);
          return 1;
       }
-      printf("tvborrow: known limit: GNOME aborts when the player %s\n", limits[limit]);
+      printf("known limit: GNOME aborts when the player %s (%s)\n", limits[limit], __FILE__);
    }
    return 0;
 }

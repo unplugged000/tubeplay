@@ -738,8 +738,9 @@ def test_the_session_keeps_what_the_pc_app_has_just_saved() -> None:
 
 @pytest.mark.usefixtures("home")
 @pytest.mark.xfail(
+    raises=AssertionError,
     reason="Reading and replacing settings.json takes a millisecond, and has no lock. If "
-    "anybody ever loses a setting to that: flock a file beside it in save_changes()."
+    "anybody ever loses a setting to that: flock a file beside it in save_changes().",
 )
 def test_two_programs_can_save_in_the_same_millisecond(monkeypatch: pytest.MonkeyPatch) -> None:
     before, load = settings.load(), settings.load
@@ -749,7 +750,7 @@ def test_two_programs_can_save_in_the_same_millisecond(monkeypatch: pytest.Monke
 
     def slow_load() -> Settings:
         now = load()
-        if threading.current_thread() is not other:
+        if threading.current_thread() is not other and other.ident is None:
             other.start()
             other.join(0.5)  # With a lock, it waits for its turn.
         return now

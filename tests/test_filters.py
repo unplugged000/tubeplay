@@ -1,8 +1,9 @@
-"""The analog filters: which one runs, and when none may. docs/adr/0006 has the rules.
+"""The analog filters: which one runs, when none may, and what each is for.
 
-`tools/shader_check.py` checks what they do to a picture.
+`tools/shader_check.py` compares the shader with `tools/filter_model.py`, on pictures.
 """
 
+import cmath
 import re
 import time
 from dataclasses import replace
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_core_options import Frontend
+from tools.filter_model import circuit, filtered_line
 from tubeplay.base import paths, settings
 from tubeplay.base.settings import Filter, Handheld, PictureArea, Scaler, Settings
 from tubeplay.base.timing import GameTiming, make_mode
@@ -25,11 +27,43 @@ from tubeplay.play.session import Session, picture_for
 
 SNES = BY_FOLDER["nintendo_snes"]
 BLARGG = "snes9x_blargg"
+MIDDLE = range(320, 2240)  # Of a line of 2560 dots.
 CHOSEN = Settings(filters={system.folder: Filter.GENESIS_COMPOSITE for system in SYSTEMS})
 
 
 def game_of(folder: str) -> Game:
     return Game(BY_FOLDER[folder], Path("A"), "A")
+
+
+@pytest.mark.parametrize(
+    ("chosen", "at_320", "at_256"),
+    [
+        (Filter.SNES_COMPOSITE, 0.54, 0.54),
+        (Filter.GENESIS_COMPOSITE, 0.0, 0.0),
+        (Filter.GENESIS_NOTCH_LOW, 0.0, 0.40),
+        (Filter.NTSC_NOTCH_LOW, 0.12, 0.50),
+    ],
+)
+def test_how_much_of_a_dither_each_filter_leaves(
+    chosen: Filter, at_320: float, at_256: float
+) -> None:
+    for width, share in ((320, at_320), (256, at_256)):
+        dither = [((x % 2),) * 3 for x in range(width)]
+        sharp = [dither[at * width // 2560] for at in range(2560)]
+        before, after = (
+            abs(sum(line[at][0] * cmath.exp(-1j * cmath.pi * at * width / 2560) for at in MIDDLE))
+            for line in (sharp, filtered_line(chosen, dither, 2560))
+        )
+        assert after / before == pytest.approx(share, abs=0.01)
+
+
+def test_the_shader_has_the_circuits_of_the_model() -> None:
+    text = (paths.DATA_FILES / "filter.slang").read_text()
+    found = re.findall(r"^const float (\w+)\[\d+\] = float\[\d+\]\(([^)]*)\);", text, re.M)
+    tables = {name: [float(number) for number in numbers.split(",")] for name, numbers in found}
+    genesis, ntsc = circuit(Filter.GENESIS_NOTCH_LOW), circuit(Filter.NTSC_NOTCH_LOW)
+    assert tables["EDGE"] == pytest.approx([*genesis[0], *ntsc[0]], abs=1e-9)
+    assert tables["DELAY"] == pytest.approx([genesis[1], ntsc[1]], abs=1e-9)
 
 
 def test_the_shader_has_the_numbers_of_the_settings() -> None:
