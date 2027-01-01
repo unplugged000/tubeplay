@@ -4,12 +4,17 @@
 #   ./check               format, lint, types, C warnings, C and Python tests
 #   ./check --desktop     the same, then the calls to GNOME and the PC app
 #                         on the simulated desktop
+#   ./check --e2e         play the end-to-end tests: see tests/e2e/run.py
 #   ./check --mutate      diff-scoped mutation testing on changed hotspot files
 #                         (pass --all or file paths to widen the scope)
 #
 # Anything else goes to pytest, for example: ./check -k window
 set -e
 cd "$(dirname "$0")"
+if [ "$1" = --e2e ]; then
+    shift
+    exec /usr/bin/python3 tests/e2e/run.py "$@"
+fi
 desktop=
 mutate=
 if [ "$1" = --desktop ]; then

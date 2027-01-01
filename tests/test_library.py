@@ -86,6 +86,7 @@ def test_the_stamp_sees_a_new_game_wherever_it_is(tmp_path: Path) -> None:
         assert library.stamp() == library.stamp()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read every folder")
 def test_a_folder_that_cannot_be_read_hides_no_other(tmp_path: Path) -> None:
     library, roms = Library(tmp_path), tmp_path / "roms"
     assert library.stamp() == {}

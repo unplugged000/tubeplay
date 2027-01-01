@@ -40,9 +40,9 @@ and the arcade database.
 | `stage/` | Running a recomp or a port out of sight | `tvstage.c` (a private screen, and the way to the TV), `tvframes.c` (takes the pictures out of the game), `tvapart.c` and `tvxf86vm.c` (for single games), see [ADR 0008](adr/0008-recomps-on-a-stage-of-their-own.md) |
 | `libretro/` | RetroArch's cores | `coreoptions.c` (stands between RetroArch and a core), `testcore.c` (a core for tests and for input lag) |
 
-`tests/` is what `./check` runs. In `tools/`, a name that ends in `_check` is a check that
-passes or fails, `vm/` and `simtv.py` are places to run one in, and the others show something
-or bring data up to date.
+`tests/` is what `./check` runs, and `tests/e2e/` what `./check --e2e` does. In `tools/`, a
+name that ends in `_check` is a check that passes or fails, `vm/` and `simtv.py` are places
+to run one in, and the others show something or bring data up to date.
 
 ## Check a change
 
@@ -55,6 +55,23 @@ on modified hotspot files listed under `[tool.mutmut].only_mutate` in
 `pyproject.toml` (pass `--all` or file paths to widen the scope); `./check`
 prints a reminder whenever those files change.
 `make` builds the native parts.
+
+`./check --e2e` plays the end-to-end tests: a whole session in a sandbox, from Start to
+Stop, with a controller, a TV and a GNOME that are not real. It takes about a minute, and
+needs `bubblewrap`, `xvfb` and `dbus-daemon` from Ubuntu. `--help` has the longer ones.
+
+- A test does what a player does, and checks what comes of it: saved files, modes, messages.
+  Do not compare with stored pictures, which every small change would make wrong.
+- Each of them also fails when something happens that never may, such as a TV that stays on,
+  or a change of the TV while a game has borrowed it: `World.harm` in `tests/e2e/desktop.py`.
+- For a change that is meant to change nothing, `./check --e2e --against main` compares all
+  pictures, and all that other programs are told, with those of `main`.
+- When one fails only now and then, `--repeat 30` finds it again. Look for the cause, and do
+  not just try again.
+
+GitHub runs `./check` and `./check --e2e` for each push to `main` and each pull request, and
+the long ones every night: `.github/workflows/check.yml`. It cannot test the real TV,
+RetroArch, or the real GNOME, which is in [the virtual machine](#the-virtual-machine).
 
 These look for what types and linters cannot see:
 

@@ -1,0 +1,67 @@
+# The same checks as on a developer's PC: see docs/development.md.
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * *" # Every night, with the long tests.
+  workflow_dispatch: # By hand, also with the long tests.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container:
+      # The Ubuntu that tubeplay needs, whatever the runner has.
+      image: ubuntu:26.04
+      # The end-to-end tests make a sandbox inside this container. It needs these rights.
+      options: >-
+        --cap-add SYS_ADMIN --cap-add NET_ADMIN
+        --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+        --security-opt systempaths=unconfined
+    env:
+      LONG: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Install Ubuntu's packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            ca-certificates git make gcc libc6-dev pkg-config procps \
+            libwayland-dev libwayland-bin wayland-protocols libvulkan-dev libdrm-dev \
+            libx11-dev libxext-dev libxtst-dev libxrandr-dev \
+            libsdl3-0 python3-gi python3-pil gir1.2-adw-1 libgtk-4-bin \
+            bubblewrap xvfb dbus-daemon
+      # Actions are pinned to a commit, because somebody can move a tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # The folder belongs to somebody else than this container's user.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Format, lint, types, C warnings and tests
+        run: ./check
+      - name: End-to-end tests
+        run: ./check --e2e
+      - name: End-to-end tests with random buttons
+        if: env.LONG == 'true'
+        run: ./check --e2e --random 24
+      - name: End-to-end tests in which something goes wrong
+        if: env.LONG == 'true'
+        run: ./check --e2e --faults
+      - name: Keep what the end-to-end tests saw
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e
+          path: build/e2e
+          if-no-files-found: ignore
+          retention-days: 7
