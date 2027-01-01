@@ -6,6 +6,7 @@ __pycache__/
 /build/
 /mutants/
 /.claude/worktrees/
-# Notes for one machine or one person. See AGENTS.md.
+# Notes for one machine or one person. See AGENTS.md. Without a slash at the end, this
+# also ignores a link to the notes of another worktree.
 /AGENTS.local.md
-/docs/local/
+/docs/local
