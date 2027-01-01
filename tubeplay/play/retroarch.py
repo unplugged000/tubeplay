@@ -380,6 +380,16 @@ def write_files(launch: Launch, folder: Path | None = None) -> Path:
     return config
 
 
+# Names the file that keeps the TV on. native/display/tvborrow.c has it open until GNOME
+# has the TV back, and does not give it to the game.
+HOLD = "TUBEPLAY_HOLD_FD"
+
+
+def holding(lease: Mapping[str, str] | None) -> list[int]:
+    """Return the files that a program needs to borrow the TV."""
+    return [int(lease[HOLD])] if lease is not None and HOLD in lease else []
+
+
 def read_status(folder: Path) -> str:
     """Return what became of the TV that the game in this folder borrowed."""
     try:
@@ -475,6 +485,7 @@ class RetroArch:
                 stderr=subprocess.DEVNULL,
                 # In a group of its own, no signal for the session's group kills tvborrow.
                 process_group=None if launch.lease is None else 0,
+                pass_fds=holding(launch.lease),
             )
         self.started = time.monotonic()
         self.slot = 0

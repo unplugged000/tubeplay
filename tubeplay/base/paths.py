@@ -32,7 +32,6 @@ RETROARCH = STATE / "retroarch"
 RECOMPS = SHARE / "recomps"
 PORTMASTER = SHARE / "portmaster"
 STAGE = STATE / "stage"
-TV_LOCK = STATE / "tv.lock"
 UNPACKED = STATE / "unpacked"
 
 

@@ -1,7 +1,9 @@
 import io
 import json
-import sys
+import signal
 import time
+from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
@@ -40,6 +42,16 @@ def root(tmp_path: Path) -> Path:
     parameter.write_text("\n")
     helper.run(["configure", PCI, "HDMI-A-1"], tmp_path)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def signals() -> Iterator[None]:
+    """`hold` ignores some. Every program that later tests start would do so, too."""
+    names = signal.SIGTERM, signal.SIGINT, signal.SIGHUP
+    before = [signal.getsignal(name) for name in names]
+    yield
+    for name, handler in zip(names, before, strict=True):
+        signal.signal(name, handler)
 
 
 @pytest.fixture
@@ -148,28 +160,87 @@ def test_removing_edid_preserves_other_outputs_override(root: Path) -> None:
     assert setting(root) == "DP-1:edid/other.bin"
 
 
-def test_run_dispatches_load_status_and_rejects_unknown(
+def orders(*edids: bytes, end: bytes = b"off\n") -> io.BytesIO:
+    return io.BytesIO(b"".join(edid.hex().encode() + b"\n" for edid in edids) + end)
+
+
+def test_a_session_holds_the_output_until_it_says_off(
+    root: Path, connects: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    connects.clear()
+    assert helper.run(["hold"], root, orders(EDID, EDID)) == {}
+    # It begins with an output that is off, whatever was there before.
+    assert connects == ["off", "off", "detect", "off", "detect", "off"]
+    assert setting(root) == ""
+    assert not firmware(root).exists()
+    assert capsys.readouterr().out.splitlines() == ["{}", *['{"modes": 1}'] * 2]
+
+
+def test_the_output_goes_off_when_nobody_holds_it_any_more(
     root: Path, connects: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class FakeStdin:
-        def __init__(self, data: bytes) -> None:
-            self.buffer = io.BytesIO(data)
+    waited: list[tuple[float, str]] = []
+    monkeypatch.setattr(time, "sleep", lambda seconds: waited.append((seconds, status(root))))
+    helper.run(["hold"], root, orders(EDID, end=b""))
+    # GNOME needs a moment to notice that a game gave the TV back. It is still on then.
+    assert waited == [(helper.HAND_BACK_SECONDS, "connected")]
+    assert connects[-1] == status(root) == "off"
 
-    monkeypatch.setattr(sys, "stdin", FakeStdin(EDID))
-    assert helper.run(["load"], root) == {"modes": 1}
-    assert connects[-1] == "detect"
-    assert helper.run(["status"], root) == {
-        "pci": PCI,
-        "connector": "HDMI-A-1",
-        "guard": True,
-        "state": "connected",
-    }
-    # Reading MAX_EDID + 1 bytes rejects an oversized EDID even if its prefix is valid.
-    monkeypatch.setattr(sys, "stdin", FakeStdin(EDID + b"\0" * helper.MAX_EDID))
-    with pytest.raises(helper.HelperError, match="wrong size"):
-        helper.run(["load"], root)
-    with pytest.raises(helper.HelperError, match="unknown command"):
-        helper.run(["unknown"], root)
+
+@pytest.mark.parametrize(
+    "wrong",
+    [b"\xff\n", b"no EDID\n", b"\n", (EDID + bytes(helper.MAX_EDID)).hex().encode() + b"\n"],
+)
+def test_a_wrong_order_switches_the_output_off(
+    root: Path, connects: list[str], wrong: bytes
+) -> None:
+    with pytest.raises(helper.HelperError, match="EDID"):
+        helper.run(["hold"], root, orders(EDID, end=wrong))
+    assert connects[-1] == status(root) == "off"
+    assert setting(root) == ""
+
+
+def test_an_order_can_be_as_long_as_the_largest_edid(root: Path, connects: list[str]) -> None:
+    for size, why in ((helper.MAX_EDID, "not an EDID"), (helper.MAX_EDID + 1, "wrong size")):
+        with pytest.raises(helper.HelperError, match=why):
+            helper.run(["hold"], root, orders(bytes(size)))
+    assert "detect" not in connects
+
+
+def test_only_unload_waits_for_the_game_of_a_dead_session(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: dict[str, float] = {}
+    real = helper._alone
+
+    def alone(where: Path, seconds: float) -> AbstractContextManager[None]:
+        waits[command[0]] = seconds
+        return real(where, seconds)
+
+    monkeypatch.setattr(helper, "_alone", alone)
+    for command in (["hold"], ["unload"], ["guard", "on"], ["boot"]):
+        helper.run(command, root, orders())
+    assert waits.pop("unload") == helper.UNLOAD_SECONDS
+    assert set(waits.values()) == {helper.LOCK_SECONDS}
+
+
+def test_run_answers_status_at_any_time_and_rejects_unknown(
+    root: Path, connects: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("LOCK_SECONDS", "UNLOAD_SECONDS"):
+        monkeypatch.setattr(helper, name, 0.1)
+    with helper._alone(root, 0):
+        connects.clear()
+        about = {"pci": PCI, "connector": "HDMI-A-1", "guard": True, "state": "off"}
+        assert helper.run(["status"], root) == about
+        # Nothing changes the output under a session.
+        for command in (["hold"], ["unload"], ["guard", "off"], ["configure", PCI, "DP-1"]):
+            with pytest.raises(helper.HelperError, match="another tubeplay session"):
+                helper.run(command, root)
+        assert connects == []
+    for command in (["unknown"], ["load"], []):
+        with pytest.raises(helper.HelperError, match="unknown command"):
+            helper.run(command, root)
 
 
 def test_reconfiguring_different_port_releases_the_old_port(root: Path) -> None:

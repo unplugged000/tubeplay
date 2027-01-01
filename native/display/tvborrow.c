@@ -14,6 +14,9 @@
  *   TUBEPLAY_LEASE_STATUS   file that receives "failed: " and why, or "returned"
  *                           once GNOME has the TV back
  *   TUBEPLAY_LEASE_DRY      do not borrow anything, only run the game
+ *   TUBEPLAY_HOLD_FD        an open file that keeps the TV switched on. This program has
+ *                           it open until it ends, also when tubeplay is gone. The game
+ *                           does not get it. See `hold` in tubeplay/crt/helper.py
  *
  * SIGTERM, SIGINT and SIGHUP go on to the game. If it does not end soon after
  * that, it is killed. Never kill this program: GNOME then tries to end the loan. It
@@ -324,6 +327,9 @@ static pid_t start_game(char **command, const sigset_t *mask)
       _exit(1);
    signal(SIGPIPE, SIG_DFL);
    sigprocmask(SIG_SETMASK, mask, NULL);
+   if (getenv("TUBEPLAY_HOLD_FD"))
+      close(atoi(getenv("TUBEPLAY_HOLD_FD")));
+   unsetenv("TUBEPLAY_HOLD_FD");
    if (lease_fd >= 0)
    {
       char text[16];

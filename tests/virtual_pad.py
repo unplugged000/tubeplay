@@ -30,8 +30,8 @@ XPAD_KEYS = (0x130, 0x131, 0x133, 0x134, 0x136, 0x137, 0x13A, 0x13B, 0x13C, 0x13
 XPAD_AXES = {0: STICK, 1: STICK, 2: TRIGGER, 3: STICK, 4: STICK, 5: TRIGGER, 16: HAT, 17: HAT}
 
 
-# The player's own session holds this, wherever a test keeps its files.
-TV_LOCK = Path.home() / ".local/state/tubeplay/tv.lock"
+# The helper of the player's own session holds this. See tubeplay/crt/helper.py.
+TV_LOCK = Path("/run/tubeplay-helper.lock")
 
 
 class SomebodyPlaysError(RuntimeError):

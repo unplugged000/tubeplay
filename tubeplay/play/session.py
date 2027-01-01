@@ -1,9 +1,9 @@
 """A session: the TV is on, and shows the TV browser or a game."""
 
 import contextlib
-import fcntl
 import json
 import os
+import select
 import signal
 import subprocess
 import time
@@ -39,11 +39,13 @@ from tubeplay.input.pads import Pad
 from tubeplay.play import failures
 from tubeplay.play.awake import Awake
 from tubeplay.play.overlay import Overlay, capture_area
-from tubeplay.play.retroarch import GIVE_BACK_SECONDS, Launch, RetroArch, read_status
+from tubeplay.play.retroarch import HOLD, Launch, RetroArch
 from tubeplay.play.stage import Stage, StageLaunch, StageSpec
 from tubeplay.play.unlocked import Unlocked
 
 HELPER = "/usr/local/libexec/tubeplay-helper"
+HELPER_SECONDS = 30.0
+NO_ANSWER = "the administrator helper did not answer"
 MENU_TIMING = GameTiming(59.94, 240)
 # GNOME and the dock rebuild themselves after the TV's mode changed.
 SETTLE_SECONDS = 0.5
@@ -112,67 +114,99 @@ def stage_area(base: Area, spec: StageSpec) -> Area:
     )
 
 
-def run_helper(*arguments: str, data: bytes = b"") -> dict[str, object]:
-    """Run the administrator helper, which needs no password for these commands."""
-    if not Path(HELPER).exists():
-        raise SessionError("tubeplay is not installed yet. Run ./install.sh first")
+def helper_problem() -> str:
+    """Return why the administrator helper cannot be used, or nothing."""
+    try:
+        installed = Path(HELPER).read_bytes()
+    except OSError:
+        return "tubeplay is not installed yet. Run ./install.sh first"
+    if installed != (paths.PROJECT / "tubeplay/crt/helper.py").read_bytes():
+        return "tubeplay has a new administrator helper. Run ./install.sh again"
+    return ""
+
+
+def helper_command(*arguments: str) -> list[str]:
+    """Return how to run the administrator helper, which needs no password for these."""
+    if problem := helper_problem():
+        raise SessionError(problem)
     if os.environ.get("TUBEPLAY_SIMULATED") and arguments != ("status",):
         raise SessionError("a simulated session must not touch the real TV")
-    command = ["sudo", "-n", HELPER, *arguments]
+    return ["sudo", "-n", HELPER, *arguments]
+
+
+def run_helper(*arguments: str) -> dict[str, object]:
+    command = helper_command(*arguments)
     try:
-        result = subprocess.run(command, input=data, capture_output=True, timeout=30, check=False)
+        result = subprocess.run(command, capture_output=True, timeout=HELPER_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError) as error:
-        raise SessionError("the administrator helper did not answer") from error
+        raise SessionError(NO_ANSWER) from error
     if result.returncode:
-        message = result.stderr.decode(errors="replace").strip().splitlines()
-        raise SessionError(message[-1] if message else "the administrator helper failed")
+        raise SessionError(_last_line(result.stderr) or "the administrator helper failed")
     parsed = json.loads(result.stdout or b"{}")
     return parsed if isinstance(parsed, dict) else {}
 
 
-def claim_tv() -> int:
-    """Return a lock that only one session can hold. It ends with the program.
+def _last_line(said: bytes) -> str:
+    return (said.decode(errors="replace").strip().splitlines() or [""])[-1]
 
-    A second session would switch the TV off under the first one's game. When
-    that game has borrowed the TV, GNOME can crash. See docs/adr/0005.
+
+class Held:
+    """The TV output, for one session at a time.
+
+    The administrator helper waits at the other end of `file`, and switches the output off
+    when the last copy of it is closed, however that happens: see `hold` in crt/helper.py.
     """
-    paths.TV_LOCK.parent.mkdir(parents=True, exist_ok=True)
-    lock = os.open(paths.TV_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as error:
-        os.close(lock)
-        raise SessionError("another tubeplay session is using the TV") from error
-    return lock
+
+    def __init__(self) -> None:
+        pipe = subprocess.PIPE
+        command = helper_command("hold")
+        self.helper = subprocess.Popen(command, stdin=pipe, stdout=pipe, stderr=pipe, bufsize=0)
+        assert self.helper.stdin is not None  # noqa: S101
+        self.file = self.helper.stdin.fileno()
+        self._wait()
+
+    def _wait(self) -> None:
+        """Wait until the helper has done what it was told."""
+        assert self.helper.stdout is not None  # noqa: S101
+        if not select.select([self.helper.stdout], [], [], HELPER_SECONDS)[0]:
+            raise SessionError(NO_ANSWER)
+        if not self.helper.stdout.readline():
+            raise SessionError(self.release() or "the administrator helper failed")
+
+    def load(self, edid: bytes) -> None:
+        """Switch the output on with these modes. Old ones go in the same step."""
+        assert self.helper.stdin is not None  # noqa: S101
+        with contextlib.suppress(BrokenPipeError):  # It has said why.
+            self.helper.stdin.write(edid.hex().encode() + b"\n")
+        self._wait()
+
+    def release(self) -> str:
+        """Switch the output off. Return what went wrong, if anything. Once is enough."""
+        if self.helper.returncode is not None:
+            return ""
+        try:
+            _, said = self.helper.communicate(b"off\n", HELPER_SECONDS)
+        except subprocess.TimeoutExpired:
+            return NO_ANSWER
+        return _last_line(said) if self.helper.returncode else ""
 
 
 def clean_up(dead: subprocess.Popen[bytes]) -> None:
-    """Finish for a session that died: close its game and switch the TV off.
+    """Finish for a session that died: close its game, and see that the TV is off.
 
-    `dead` started a process group of its own.
+    `dead` started a process group of its own. A game that has the TV is not in it: that
+    one ends by itself, and the TV stays on until GNOME has it back. See `Held`.
     """
     for insist in (signal.SIGTERM, signal.SIGKILL):
         deadline = time.monotonic() + 5  # RetroArch writes the save when it is asked to end.
-        with contextlib.suppress(ProcessLookupError):
+        # No process is left, or only the helper, which belongs to the administrator.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(dead.pid, insist)
             while time.monotonic() < deadline:
                 time.sleep(0.05)
                 dead.poll()  # Until somebody asks for its result, it counts as alive.
                 os.killpg(dead.pid, 0)
-    # The program that holds a borrowed TV is not in that group. It ends the game
-    # by itself, and the TV must stay on until it has given it back.
-    deadline = time.monotonic() + GIVE_BACK_SECONDS
-    while time.monotonic() < deadline and "shown" in (
-        read_status(paths.RETROARCH),
-        read_status(paths.STAGE),
-    ):
-        time.sleep(0.05)
-    lock = claim_tv()
-    try:
-        time.sleep(HAND_BACK_SECONDS)
-        run_helper("unload")
-    finally:
-        os.close(lock)
+    run_helper("unload")  # It waits for the other one.
 
 
 class Output(Protocol):
@@ -190,32 +224,23 @@ class Output(Protocol):
 class TvOutput:
     """The real TV output."""
 
-    lent = False
-    lock: int | None = None
-    # Says whether GNOME confirmed that it has the TV back.
-    returned: Callable[[], bool] = staticmethod(lambda: False)
-
     def __init__(self) -> None:
         self.display = Display()
         self.layout: tuple[Placed, ...] = ()
+        self.held: Held | None = None
         self.shown: CrtMode | None = None
+        self.lent = False
+        # Says whether GNOME confirmed that it has the TV back.
+        self.returned: Callable[[], bool] = lambda: False
 
     def start(self, modes: list[CrtMode], first: CrtMode) -> None:
-        self.lock = claim_tv()
+        self.held = Held()
         try:
-            # A session that crashed may have left the output on.
-            run_helper("unload")
-            self.layout = self.display.state().layout
-        except (DisplayError, SessionError) as error:
-            self._release()
+            self.layout = self.display.state().layout  # The TV is off, so it is not in it.
+        except DisplayError as error:
+            self.stop()
             raise SessionError(str(error)) from error
         self._load(modes, first)
-
-    def _release(self) -> None:
-        """Let another session have the TV, which is off."""
-        if self.lock is not None:
-            os.close(self.lock)
-            self.lock = None
 
     def move(self, modes: list[CrtMode], first: CrtMode) -> None:
         """Replace the modes. The TV goes dark for a moment.
@@ -236,9 +261,10 @@ class TvOutput:
         self.lent = False
 
     def _load(self, modes: list[CrtMode], first: CrtMode, wait: float = 0) -> None:
+        assert self.held is not None  # noqa: S101
         ordered = [first, *(mode for mode in modes if mode != first)]
         try:
-            run_helper("load", data=build_edid(ordered))
+            self.held.load(build_edid(ordered))
             time.sleep(wait)  # Until then, GNOME may still answer with the old modes.
             extra = unexpected_modes(self.display.wait_for_tv(), ordered)
             if extra:
@@ -265,13 +291,15 @@ class TvOutput:
         self.display.lend(self.layout)
         self.lent, self.returned = True, lambda: False
         time.sleep(SETTLE_SECONDS)
-        return {}
+        assert self.held is not None  # noqa: S101
+        return {HOLD: str(self.held.file)}
 
     def lent_to(self, returned: Callable[[], bool]) -> None:
         self.returned = returned
 
     def stop(self) -> None:
-        if self.lock is None:
+        held, self.held = self.held, None
+        if held is None:
             return  # The TV is off, or another session has it.
         self.shown = None
         try:
@@ -279,9 +307,9 @@ class TvOutput:
             with contextlib.suppress(DisplayError):
                 self.display.hide(self.layout)
         finally:
-            # The helper switches the output off in any case.
-            run_helper("unload")
-        self._release()
+            problem = held.release()
+        if problem:
+            raise SessionError(problem)
 
     def position(self) -> int:
         for position, model in enumerate(outputs.monitor_models()):

@@ -289,7 +289,7 @@ def test_setup_isolated_env_isolates_paths_before_import(tmp_path: Path) -> None
         "first_launch_keys=set(), use_defaults=True, direct=True, real_refresh=True, "
         "audio_mode=None, state_slot=None, game_keys=())\n"
         "from tubeplay.base import paths\n"
-        "for p in (paths.CONFIG, paths.SHARE, paths.STATE, paths.TV_LOCK, paths.RECOMPS):\n"
+        "for p in (paths.CONFIG, paths.SHARE, paths.STATE, paths.RECOMPS):\n"
         "    assert p.is_relative_to(work), p\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)

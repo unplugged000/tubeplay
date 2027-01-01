@@ -1,7 +1,6 @@
 """Settings, picture placement, RetroArch's files, and the session's decisions."""
 
 import json
-import os
 import subprocess
 import time
 from dataclasses import replace
@@ -30,7 +29,7 @@ from tubeplay.games.records import TIMINGS
 from tubeplay.games.systems import BY_FOLDER, SYSTEMS
 from tubeplay.play import lag, session
 from tubeplay.play.overlay import capture_area
-from tubeplay.play.retroarch import Launch, write_files
+from tubeplay.play.retroarch import Launch, holding, write_files
 from tubeplay.play.session import PreparedCore, Session, SessionError, TvOutput, stage_area
 
 MODE = make_mode(GameTiming(60, 240))
@@ -359,43 +358,66 @@ class FakeDisplay:
         self.calls.append("lend")
 
 
-def test_a_foreign_mode_keeps_the_tv_off(monkeypatch: pytest.MonkeyPatch) -> None:
+class FakeHeld:
+    """The TV output, and what a session asks of its helper."""
+
+    file = 42
+
+    def __init__(self, calls: list[str]) -> None:
+        self.calls = calls
+        calls.append("hold")
+
+    def load(self, edid: bytes) -> None:
+        assert edid
+        self.calls.append("load")
+
+    def release(self) -> str:
+        self.calls.append("off")
+        return ""
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Let GNOME and the helper be stand-ins. Return what they are asked for."""
     calls: list[str] = []
+    monkeypatch.setattr(session, "HOTPLUG_SECONDS", 0)
+    monkeypatch.setattr(session, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(session, "Display", lambda: FakeDisplay(calls))
+    monkeypatch.setattr(session, "Held", lambda: FakeHeld(calls))
+    return calls
 
-    def helper(*arguments: str, data: bytes = b"") -> dict[str, object]:
-        calls.append(f"helper {arguments[0]}{' with an EDID' if data else ''}")
-        return {}
 
-    monkeypatch.setattr(session, "run_helper", helper)
-    output = TvOutput.__new__(TvOutput)
-    output.display = FakeDisplay(calls)  # type: ignore[assignment]
-    output.shown = None
+def test_a_foreign_mode_keeps_the_tv_off(calls: list[str]) -> None:
+    output = TvOutput()
     with pytest.raises(SessionError, match="640x480"):
         output.start([MODE], MODE)
-    assert calls == ["helper unload", "helper load with an EDID", "hide", "helper unload"]
+    assert calls == ["hold", "load", "hide", "off"]
+    output.stop()  # Nothing is left to do.
+    assert len(calls) == 4
 
 
 @pytest.mark.parametrize("extra", [True, False])
 @pytest.mark.usefixtures("home")
 def test_the_signal_check_says_whether_to_connect_the_tv(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], *, extra: bool
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    calls: list[str],
+    *,
+    extra: bool,
 ) -> None:
-    calls: list[str] = []
     current = type("Mode", (), {"id": "2560x240@59.940"})()
     tv = type("Tv", (), {"current": current})()
     state = type("State", (), {"layout": (), "tv": lambda _: tv})()
     display = FakeDisplay(calls)
     monkeypatch.setattr(display, "state", lambda: state)
     monkeypatch.setattr(session, "Display", lambda: display)
-    monkeypatch.setattr(session, "SETTLE_SECONDS", 0)
-    monkeypatch.setattr(session, "run_helper", lambda name, **_: calls.append(name))
     if not extra:
         monkeypatch.setattr(session, "unexpected_modes", lambda *_: [])
     assert session.check_signal() == int(extra)
     said = capsys.readouterr().out
     assert ("You can connect the TV" in said) is not extra
     assert ("Leave the TV unplugged" in said) is extra
-    assert calls[-1] == "unload"
+    assert calls[-1] == "off"
 
 
 def test_lag_analysis() -> None:
@@ -767,18 +789,27 @@ def test_a_signal_chosen_on_the_tv_is_tried_before_it_is_kept(
     assert current.signal_moved()
 
 
-def test_moving_the_signal_never_removes_the_modes_first(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_moving_the_signal_never_removes_the_modes_first(
+    monkeypatch: pytest.MonkeyPatch, calls: list[str]
+) -> None:
     """Without the TV guard, that would let the dongle's PC modes through."""
-    calls: list[str] = []
-    monkeypatch.setattr(session, "HOTPLUG_SECONDS", 0)
-    monkeypatch.setattr(session, "SETTLE_SECONDS", 0)
     monkeypatch.setattr(session, "unexpected_modes", lambda *_: [])
-    monkeypatch.setattr(session, "run_helper", lambda name, **_: calls.append(name))
-    output = TvOutput.__new__(TvOutput)
-    output.display = FakeDisplay(calls)  # type: ignore[assignment]
-    output.layout, output.shown = (), MODE
+    output = TvOutput()
+    output.start([MODE], MODE)
+    calls.clear()
     output.move([MODE], MODE)
     assert calls == ["hide", "load", "show"]
+
+
+def test_a_game_that_borrows_the_tv_keeps_it_on(
+    monkeypatch: pytest.MonkeyPatch, calls: list[str]
+) -> None:
+    monkeypatch.setattr(session, "unexpected_modes", lambda *_: [])
+    output = TvOutput()
+    output.start([MODE], MODE)
+    assert holding(output.lend()) == [FakeHeld.file]
+    assert holding(None) == holding({"TUBEPLAY_LEASE_DRY": "1"}) == []
+    assert calls[-1] == "lend"
 
 
 def test_the_sharp_way_reaches_every_kind_of_game(home: Path) -> None:
@@ -856,9 +887,9 @@ def test_the_layout_waits_unless_gnome_has_the_tv_back(
 ) -> None:
     calls: list[str] = []
     monkeypatch.setattr(time, "sleep", lambda seconds: calls.append(f"wait {seconds}"))
-    output = TvOutput.__new__(TvOutput)
-    output.display = FakeDisplay(calls)  # type: ignore[assignment]
-    output.layout, output.shown = (), None
+    monkeypatch.setattr(session, "Display", lambda: FakeDisplay(calls))
+    output = TvOutput()
+    output.held = FakeHeld([])  # type: ignore[assignment]
     output.show(MODE)
     assert calls == ["show", f"wait {session.SETTLE_SECONDS}"]
     calls.clear()
@@ -872,70 +903,6 @@ def test_the_layout_waits_unless_gnome_has_the_tv_back(
         else [f"wait {session.HAND_BACK_SECONDS}", "show"]
     )
     assert not output.lent
-
-
-def test_only_one_session_can_have_the_tv(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(session, "SETTLE_SECONDS", 0)
-    monkeypatch.setattr(session, "unexpected_modes", lambda *_: [])
-    monkeypatch.setattr(session, "run_helper", lambda name, **_: calls.append(name))
-    first, second = TvOutput.__new__(TvOutput), TvOutput.__new__(TvOutput)
-    for output in (first, second):
-        output.display = FakeDisplay(calls)  # type: ignore[assignment]
-        output.layout, output.shown = (), None
-    first.start([MODE], MODE)
-    calls.clear()
-    with pytest.raises(SessionError, match="another tubeplay session"):
-        second.start([MODE], MODE)
-    second.stop()
-    assert calls == []
-    first.stop()
-    second.start([MODE], MODE)
-    second.stop()
-
-
-@pytest.mark.parametrize("folder", ["RETROARCH", "STAGE"])
-@pytest.mark.parametrize(("ending", "waited"), [("returned", 1.0), ("shown", 10.0)])
-def test_a_dead_session_leaves_the_tv_on_until_it_is_given_back(
-    home: Path, monkeypatch: pytest.MonkeyPatch, ending: str, waited: float, folder: str
-) -> None:
-    """The program that holds the TV outlives the session, to end a hanging game."""
-    clock = [0.0]
-    unloaded: list[float] = []
-    status = Path(getattr(paths, folder)) / "lease"
-    status.parent.mkdir(parents=True)
-    status.write_text("shown\n")
-
-    def sleep(seconds: float) -> None:
-        clock[0] += seconds
-        if clock[0] >= 1:
-            status.write_text(ending)
-
-    def gone(_group: int, _signal: int) -> None:
-        raise ProcessLookupError
-
-    monkeypatch.setattr(time, "sleep", sleep)
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(os, "killpg", gone)
-    monkeypatch.setattr(paths, "TV_LOCK", home / "lock")
-    monkeypatch.setattr(session, "run_helper", lambda _: unloaded.append(clock[0]))
-    with subprocess.Popen(["true"], start_new_session=True) as dead:
-        session.clean_up(dead)
-    assert unloaded == [pytest.approx(waited + session.HAND_BACK_SECONDS, abs=0.1)]
-
-
-def test_a_dead_session_does_not_count_as_alive(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Linux keeps an ended program until somebody asks for its result."""
-    monkeypatch.setattr(paths, "TV_LOCK", home / "lock")
-    monkeypatch.setattr(session, "HAND_BACK_SECONDS", 0)
-    monkeypatch.setattr(session, "run_helper", lambda _: {})
-    dead = subprocess.Popen(["true"], start_new_session=True)
-    os.waitid(os.P_PID, dead.pid, os.WEXITED | os.WNOWAIT)
-    begun = time.monotonic()
-    session.clean_up(dead)
-    assert time.monotonic() - begun < 2
 
 
 @pytest.mark.parametrize(

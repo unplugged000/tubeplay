@@ -11,7 +11,7 @@ from tubeplay.base.settings import Filter, Scaler
 from tubeplay.crt import edid, helper, picture
 from tubeplay.games import recomps
 from tubeplay.games.systems import SYSTEMS
-from tubeplay.play import overlay, retroarch
+from tubeplay.play import overlay, retroarch, session
 
 ROOT = Path(__file__).parent.parent
 PACKAGE = ROOT / "tubeplay"
@@ -184,6 +184,12 @@ def test_lease_shutdown_timeouts_nest() -> None:
         f"tvborrow.c QUIT_MS ({borrow_quit_ms}) must be less than GIVE_BACK_SECONDS "
         f"({retroarch.GIVE_BACK_SECONDS:g}s) so tubeplay waits for GNOME to confirm that it "
         "has the TV back before it changes the layout (ADR 0005)."
+    )
+    assert helper.HAND_BACK_SECONDS == session.HAND_BACK_SECONDS, "GNOME needs the same for both."
+    after_a_dead_session = borrow_quit_ms / 1000 + helper.HAND_BACK_SECONDS
+    assert after_a_dead_session < helper.UNLOAD_SECONDS < session.HELPER_SECONDS, (
+        "`unload` in helper.py waits for a dead session's helper, which waits for its game. "
+        "tubeplay must wait for both, or it says that the TV may still be on."
     )
 
 

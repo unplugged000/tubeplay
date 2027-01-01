@@ -29,7 +29,6 @@ In the report:
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import shutil
@@ -703,19 +702,6 @@ def _apply_option_overrides(
         path.write_text("".join(f'{k} = "{v}"\n' for k, v in sorted(existing.items())))
 
 
-def _check_real_tv_lock(source_home: Path) -> int:
-    """Lock the player's real tv.lock so we never touch the TV while they are playing."""
-    lock_path = source_home / ".local" / "state" / "tubeplay" / "tv.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
-        raise SystemExit("another tubeplay session is using the TV") from None
-    return fd
-
-
 def _check_helper_off() -> str:
     """Check `tubeplay-helper status` after stopping a real-TV session."""
     result = subprocess.run(
@@ -858,7 +844,6 @@ def pass_labels(args: argparse.Namespace) -> list[str]:
 def run_benchmark(args: argparse.Namespace) -> list[PaceReport]:
     work = Path(tempfile.mkdtemp(prefix="tubeplay-pace-"))
     live_logs = _live_log_root(work)
-    tv_lock_fd: int | None = None
     reports: list[PaceReport] = []
     try:
         first_keys = set(args.games) if (args.first_launch or args.two_launch) else set()
@@ -878,8 +863,6 @@ def run_benchmark(args: argparse.Namespace) -> list[PaceReport]:
         if args.dry:
             os.environ["TUBEPLAY_SIMULATED"] = "1"
             os.environ["TUBEPLAY_TEST_LEASE"] = "1"
-        else:
-            tv_lock_fd = _check_real_tv_lock(args.source_home.expanduser())
 
         # Import tubeplay after XDG_* variables point to the isolated directory.
         from tubeplay.games import core_options
@@ -1014,8 +997,6 @@ def run_benchmark(args: argparse.Namespace) -> list[PaceReport]:
 
         run_one_session(pass_labels(args), restart_between=args.restart_session)
     finally:
-        if tv_lock_fd is not None:
-            os.close(tv_lock_fd)
         if live_logs != work / "logs":
             shutil.rmtree(live_logs, ignore_errors=True)
         if not args.keep:

@@ -1,7 +1,8 @@
 # CRT modes come from a generated EDID, loaded only during a session
 
 tubeplay generates an EDID that lists one CRT mode per game timing found in the Library.
-An administrator helper gives it to the kernel at Start and removes it at Stop, and the TV
+An administrator helper gives it to the kernel at Start and removes it at Stop, or when the
+last program that needs the TV has died (`Held` in `tubeplay/play/session.py`). The TV
 guard keeps the TV output off outside sessions. We chose this because it is the only way
 in which the target PC's drivers accept a 15 kHz mode, and because the HDMI port stays
 usable for ordinary monitors.

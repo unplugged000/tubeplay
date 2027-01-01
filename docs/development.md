@@ -220,8 +220,9 @@ unloading the TV while a game holds the lease can crash GNOME
 sudo -n /usr/local/libexec/tubeplay-helper unload
 ```
 
-Otherwise `tubeplay` runs `load` and `unload` itself. Leave the TV guard on: with the guard
-off, the desktop can send the CRT a signal it is not built for.
+Otherwise the helper switches the TV off by itself, two seconds after the last program that
+needed it has ended. Leave the TV guard on: with the guard off, the desktop can send the CRT
+a signal it is not built for.
 
 ## Frame rate and frame pacing
 

@@ -120,11 +120,8 @@ class World:
 
     def run(self, command: Sequence[str], **options: Any) -> subprocess.CompletedProcess[Any]:
         """Stand in for subprocess.run."""
-        helper = command[0] == "sudo"
-        fault = self.step("helper" if helper else "sound")
+        fault = self.step("sound")
         if fault == "hangs":
-            if helper and command[3] == "load":
-                self._helper("load")  # It may still have done its work.
             raise subprocess.TimeoutExpired(command, 10)
         if fault == "missing":
             raise FileNotFoundError(command[0])
@@ -133,20 +130,19 @@ class World:
                 raise subprocess.CalledProcessError(1, command)
             empty: Any = "" if options.get("text") else b""
             return subprocess.CompletedProcess(command, 1, empty, empty)
-        text = self._helper(command[3]) if helper else self._sound(command)
-        if text is None:
-            return subprocess.CompletedProcess(command, 1, b"", b"nothing is connected")
+        text = self._sound(command)
         return subprocess.CompletedProcess(
             command, 0, text if options.get("text") else text.encode(), b""
         )
 
-    def _helper(self, command: str) -> str | None:
-        self._disturb(f"helper {command}")
+    def switch(self, *, on: bool) -> bool:
+        """Do what the administrator helper does. Return whether the TV is as it was asked."""
+        self._disturb(f"the output goes {'on' if on else 'off'}")
         self.serial += 1
         self.in_desktop = False
         self.calibrating = False
-        self.tv_on = command == "load" and not self.unplugged
-        return None if command == "load" and self.unplugged else "{}"
+        self.tv_on = on and not self.unplugged
+        return self.tv_on == on
 
     def _sound(self, command: Sequence[str]) -> str:
         if command[1:2] == ["set-profile"]:
@@ -275,6 +271,39 @@ class World:
         if self.profile != 1 and self.steps[self.fail_at] != "sound":
             found.append("the sound card kept the TV's profile")
         return found
+
+
+class Held:
+    """The TV output. tests/test_held.py has the real one."""
+
+    file = 42
+
+    def __init__(self, world: World) -> None:
+        session.helper_command("hold")  # It names what is missing.
+        self.world, self.gone = world, False
+        self._ask(on=False)
+
+    def _ask(self, *, on: bool) -> None:
+        fault = self.world.step("helper")
+        if fault == "hangs":
+            if on:
+                self.world.switch(on=True)  # It may still have done its work.
+            raise session.SessionError(session.NO_ANSWER)
+        if fault or not self.world.switch(on=on):
+            self.world.switch(on=False)  # Before it says why.
+            self.gone = True
+            raise session.SessionError("nothing is connected")
+
+    def load(self, _edid: bytes) -> None:
+        self._ask(on=True)
+
+    def release(self) -> str:
+        if not self.gone:
+            try:
+                self._ask(on=False)
+            except session.SessionError as error:
+                return str(error)
+        return ""
 
 
 class Game:
@@ -509,8 +538,6 @@ def evening(
     )
     for name in kept:
         monkeypatch.setattr(paths, name, home / name.lower())
-    # A run that could not switch the TV off keeps its lock, so use a new one.
-    monkeypatch.setattr(paths, "TV_LOCK", home / f"lock-{fail_at}-{fault}")
     for path in (paths.TIMINGS, paths.LISTS):
         path.unlink(missing_ok=True)
     monkeypatch.setattr(paths, "NATIVE", home)
@@ -520,8 +547,9 @@ def evening(
     paths.SETTINGS.write_text(json.dumps(asdict(chosen)))
     helper = home / "helper"
     if installed:
-        helper.touch()
+        helper.write_bytes((paths.PROJECT / "tubeplay/crt/helper.py").read_bytes())
     monkeypatch.setattr(session, "HELPER", str(helper))
+    monkeypatch.setattr(session, "Held", lambda: Held(world))
     for module in (session, tv, audio, display):
         monkeypatch.setattr(module, "time", world)
     monkeypatch.setattr(subprocess, "run", world.run)

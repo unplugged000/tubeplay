@@ -6,7 +6,8 @@ that output on or off. It refuses an EDID with any mode outside the 15 kHz
 line-rate window. It uses only the standard library, and parses the EDID by
 itself instead of trusting the code that built it.
 
-    load            read an EDID from standard input, load it, switch the output on
+    hold            keep the output for one session, and switch it off when nobody has the
+                    other end of standard input open any more. See `hold`
     unload          remove the EDID; the TV guard then keeps the output off
     guard on|off    set the TV guard
     boot            apply the TV guard at boot
@@ -20,10 +21,12 @@ import fcntl
 import json
 import os
 import re
+import signal
 import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 H_FREQ_WINDOW = (15_000.0, 16_500.0)
 MAX_EDID = 2048
@@ -31,6 +34,12 @@ BLOCK = 128
 FIRMWARE_NAME = "edid/tubeplay.bin"
 CONNECT_SECONDS = 3.0
 BOOT_SECONDS = 10.0
+# For a session that is just ending. And for one that died: its game has to end, too.
+LOCK_SECONDS = 5.0
+UNLOAD_SECONDS = 20.0
+# GNOME can crash when the TV goes away before it has noticed that a game gave it back.
+# See docs/adr/0005.
+HAND_BACK_SECONDS = 2.0
 
 
 class HelperError(Exception):
@@ -238,6 +247,32 @@ def unload(output: Output) -> None:
         output.switch("detect")
 
 
+def hold(output: Output, orders: BinaryIO) -> None:
+    """Keep the output for one session. Each line of `orders` gets an answer.
+
+    An EDID in hexadecimal switches the output on, in place of the one before. `off` ends
+    this. So does the end of `orders`, which comes when the last program that had the other
+    end open is gone: the session, and native/display/tvborrow.c while a game has the TV.
+    The kernel closes it for them, however they end. No signal ends this before.
+    """
+    for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(name, signal.SIG_IGN)
+    unload(output)  # Another helper may have been killed.
+    print("{}", flush=True)
+    try:
+        while (line := orders.readline(2 * MAX_EDID + 2)) != b"off\n":
+            if not line:
+                time.sleep(HAND_BACK_SECONDS)
+                return
+            try:
+                edid = bytes.fromhex(line.decode("ascii"))
+            except ValueError as error:
+                raise HelperError("the data is not an EDID") from error
+            print(json.dumps(load(output, edid)), flush=True)
+    finally:
+        unload(output)
+
+
 def boot(output: Output) -> None:
     """Apply the TV guard as soon as the graphics driver has loaded."""
     deadline = time.monotonic() + BOOT_SECONDS
@@ -278,49 +313,52 @@ def configure(root: Path, pci: str, connector: str, *, guard: bool) -> None:
 
 
 @contextlib.contextmanager
-def _locked(root: Path) -> Iterator[None]:
-    """Serialize helper invocations so concurrent load/unload cannot race."""
-    lock_path = root / "run/tubeplay-helper.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a") as lock_file:
-        fcntl.flock(lock_file, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file, fcntl.LOCK_UN)
+def _alone(root: Path, seconds: float) -> Iterator[None]:
+    """Let one program at a time change the output. A session has it until it ends.
+
+    A second session would switch the TV off under the first one's game.
+    """
+    path = root / "run/tubeplay-helper.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + seconds
+    with path.open("a") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as error:
+                if time.monotonic() >= deadline:
+                    raise HelperError("another tubeplay session is using the TV") from error
+                time.sleep(0.05)
+        yield
 
 
-def run(arguments: list[str], root: Path = Path("/")) -> dict[str, object]:
+def run(
+    arguments: list[str], root: Path = Path("/"), orders: BinaryIO = sys.stdin.buffer
+) -> dict[str, object]:
     """Carry out one command and return what to print."""
-    with _locked(root):
+    if arguments == ["status"]:
+        output = Output(root)
+        names = {"pci": output.pci, "connector": output.connector, "guard": output.guard}
+        return {**names, "state": output.state()}
+    with _alone(root, UNLOAD_SECONDS if arguments == ["unload"] else LOCK_SECONDS):
         match arguments:
             case ["configure", pci, connector, *rest] if rest in ([], ["on"], ["off"]):
                 configure(root, pci, connector, guard=rest != ["off"])
-                return {}
-            case ["load"]:
-                return load(Output(root), sys.stdin.buffer.read(MAX_EDID + 1))
+            case ["hold"]:
+                hold(Output(root), orders)
             case ["unload"]:
                 unload(Output(root))
-                return {}
             case ["guard", ("on" | "off") as value]:
                 output = Output(root)
                 output.guard = value == "on"
                 output.save()
                 unload(output)
-                return {}
             case ["boot"]:
                 boot(Output(root))
-                return {}
-            case ["status"]:
-                output = Output(root)
-                return {
-                    "pci": output.pci,
-                    "connector": output.connector,
-                    "guard": output.guard,
-                    "state": output.state(),
-                }
             case _:
                 raise HelperError("unknown command")
+    return {}
 
 
 def main() -> int:

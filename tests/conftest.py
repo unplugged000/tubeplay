@@ -76,8 +76,6 @@ def no_lost_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[
     GTK prints an error from a callback and goes on. The callback may never be
     called again, so the window looks alive but no longer follows the session.
     """
-    # A session of the player's own must not disturb the tests, nor they it.
-    monkeypatch.setattr(paths, "TV_LOCK", tmp_path / "tv.lock")
     # Nor do the player's own files belong in a test.
     for name in ("SETTINGS", "LISTS", "TIMINGS"):
         monkeypatch.setattr(paths, name, tmp_path / "own" / f"{name.lower()}.json")

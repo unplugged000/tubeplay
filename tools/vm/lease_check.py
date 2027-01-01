@@ -5,10 +5,10 @@ This runs only inside the test machine, because GNOME may crash:
     python3 tools/vm/vm.py run -- python3 -m tools.vm.lease_check
     python3 tools/vm/vm.py run -- python3 -m tools.vm.lease_check --before --wait 0
 
-tubeplay's own code runs here: its session, native/display/tvborrow.c, and its calls to
-GNOME. Only RetroArch and the administrator helper have a stand-in. The machine's
-second output has a TV's EDID. A mouse moves all the time, because GNOME also
-uses the graphics card for the pointer.
+tubeplay's own code runs here: its session, native/display/tvborrow.c, its calls to GNOME,
+and its administrator helper, through sudo. Only RetroArch has a stand-in, and the helper
+pulls a plug instead of switching an output. The machine's second output has a TV's EDID.
+A mouse moves all the time, because GNOME also uses the graphics card for the pointer.
 
 With --before, the game borrows the TV itself and just exits. GNOME 50.1 then crashes
 at the first game with --event-delay 0.02. Suspending during a game is not tested.
@@ -34,6 +34,7 @@ from pathlib import Path
 from tubeplay.base import paths, settings
 from tubeplay.base.settings import PictureArea, Settings
 from tubeplay.base.timing import CrtMode, GameTiming, make_mode
+from tubeplay.crt import helper
 from tubeplay.crt.display import Display, DisplayError
 from tubeplay.crt.edid import build_edid
 from tubeplay.crt.picture import Picture, place_area
@@ -111,13 +112,26 @@ def plug_tv(*, connected: bool) -> None:
         wait_until(lambda: (TV / "status").read_text().strip() == wanted, "the plug is stuck")
 
 
-def stand_in_helper(*arguments: str, data: bytes = b"") -> dict[str, object]:
-    """Do what the administrator helper does. The EDID stays the same here."""
-    plug_tv(connected=False)
-    if arguments[0] == "load":
-        assert data  # noqa: S101
+def helper_command(*arguments: str) -> list[str]:
+    """Return how to run the administrator helper, in place of the installed one."""
+    this = ["env", f"PYTHONPATH={PROJECT}", sys.executable, "-m", "tools.vm.lease_check"]
+    return ["sudo", "-n", *this, "--helper", *arguments]
+
+
+def be_the_helper(arguments: list[str]) -> int:
+    """Run tubeplay's own. The TV's EDID stays the same here."""
+
+    def load(_output: object, edid: bytes) -> dict[str, object]:
+        helper.check_edid(edid)
+        plug_tv(connected=False)
         plug_tv(connected=True)
-    return {}
+        return {}
+
+    vars(helper).update(
+        Output=lambda _root: None, load=load, unload=lambda _output: plug_tv(connected=False)
+    )
+    sys.argv[1:] = arguments
+    return helper.main()
 
 
 def prepare_machine(event_delay: float) -> None:
@@ -398,6 +412,8 @@ def look() -> None:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--helper"]:
+        return be_the_helper(sys.argv[2:])
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -420,7 +436,7 @@ def main() -> int:
         return 2
     os.environ["PATH"] = f"{PROJECT / 'build/standin'}:{os.environ['PATH']}"
     os.environ["WAYLAND_DISPLAY"] = "wayland-0"
-    session.run_helper = stand_in_helper
+    session.helper_command = helper_command
     if options.victim:
         victim(options.victim)
         return 0

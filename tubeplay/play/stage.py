@@ -25,7 +25,7 @@ from tubeplay.games.recomps import TV_REFRESH, Place, QuickSave, Recomp, Step
 from tubeplay.input.controllers import Layout, to_sdl
 from tubeplay.input.evdev import Device
 from tubeplay.play.priority import raise_priority
-from tubeplay.play.retroarch import GIVE_BACK_SECONDS, read_status
+from tubeplay.play.retroarch import GIVE_BACK_SECONDS, holding, read_status
 
 # How long the stage needs to end a game: see QUIT_MS in native/stage/tvstage.c.
 STOP_SECONDS = 5.0
@@ -257,6 +257,7 @@ class Stage:
                 stderr=log,
                 # In a group of its own, no signal for the session's group kills tvborrow.
                 process_group=0,
+                pass_fds=holding(launch.lease),
             )
         self.asked = False  # tubeplay told it to end.
         self.begun = False  # The game itself was started.

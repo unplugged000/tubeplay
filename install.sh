@@ -109,7 +109,7 @@ rule=$(mktemp)
 trap 'rm -f "$rule"' EXIT
 cat >"$rule" <<EOF
 # tubeplay: the session commands of its helper. Choosing the output is not here.
-$user ALL=(root) NOPASSWD: $HELPER load, $HELPER unload, $HELPER status, $HELPER guard on, $HELPER guard off
+$user ALL=(root) NOPASSWD: $HELPER hold, $HELPER unload, $HELPER status, $HELPER guard on, $HELPER guard off
 EOF
 sudo visudo -cqf "$rule"
 sudo install -m 440 -o root -g root "$rule" "$SUDOERS"

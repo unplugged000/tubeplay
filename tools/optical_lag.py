@@ -50,6 +50,8 @@ ROOT = Path(__file__).parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.virtual_pad import refuse_while_somebody_plays  # noqa: E402
+
 _BUTTON = 0x130  # BTN_SOUTH
 _VIRTUAL_NAME = "tubeplay optical lag"
 _VIRTUAL_IDS = (6, 0x1209, 0x7471, 1)
@@ -265,21 +267,6 @@ def _setup_isolated_env(
         raw_settings["audio"] = "pc"
     (cfg_root / "tubeplay" / "settings.json").write_text(json.dumps(raw_settings, indent=2) + "\n")
     return state_root
-
-
-def _check_real_tv_lock(source_home: Path) -> int:
-    """Lock the player's real tv.lock so we never touch the TV while they are playing."""
-    lock_path = source_home / ".local" / "state" / "tubeplay" / "tv.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
-        raise SystemExit(
-            f"another tubeplay session holds {lock_path}; stop it before running optical_lag.py"
-        ) from None
-    return fd
 
 
 def _live_log_root(work: Path) -> Path:
@@ -686,7 +673,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     work = Path(tempfile.mkdtemp(prefix="tubeplay-optical-"))
     live_logs = _live_log_root(work)
-    tv_lock_fd: int | None = None
     virtual_pad: _VirtualButton | None = None
     pulser: _Pulser | None = None
     watcher: _EvdevWatcher | None = None
@@ -710,7 +696,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             os.environ["TUBEPLAY_SIMULATED"] = "1"
             os.environ["TUBEPLAY_TEST_LEASE"] = "1"
         else:
-            tv_lock_fd = _check_real_tv_lock(args.source_home.expanduser())
+            refuse_while_somebody_plays()  # Their game would see the virtual button.
 
         # Import tubeplay after isolated XDG_* paths are set.
         from tubeplay.base import paths
@@ -853,8 +839,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         if virtual_pad is not None:
             virtual_pad.close()
-        if tv_lock_fd is not None:
-            os.close(tv_lock_fd)
         if not args.keep:
             shutil.rmtree(live_logs, ignore_errors=True)
             shutil.rmtree(work, ignore_errors=True)

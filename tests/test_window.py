@@ -116,7 +116,7 @@ def player(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Player]:
     monkeypatch.setattr(subprocess, "Popen", start)
     monkeypatch.setattr(setup, "run_helper", helper)
     monkeypatch.setattr(session, "run_helper", helper)
-    monkeypatch.setattr(session, "HAND_BACK_SECONDS", 0.1)
+    monkeypatch.setattr(setup, "helper_problem", str)
     made = Player(tmp_path)
     playing.append(made)
     yield made

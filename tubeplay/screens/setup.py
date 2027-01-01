@@ -58,6 +58,7 @@ from tubeplay.play.session import (  # noqa: E402
     HELPER,
     clean_up,
     handheld_unscaled_reason,
+    helper_problem,
     run_helper,
 )
 
@@ -1247,8 +1248,8 @@ class Window(Adw.ApplicationWindow):
                 "failed": ("Stopped by an error", str(details.get("message", ""))),
             }
             headline, detail = texts.get(self.session.state, ("", ""))
-            if self.session.state == "stopped" and not Path(HELPER).exists():
-                detail = "Run ./install.sh once before the first start."
+            if self.session.state == "stopped":
+                detail = helper_problem() or detail
             self.headline.set_label(headline)
             self.detail.set_label(detail)
         running, in_game = self.session.running, self.session.in_game
